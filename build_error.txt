@@ -1,0 +1,1 @@
+Setting IDF_PATH environment variable: C:\esp\v6.0.1\esp-idf

@@ -1,0 +1,664 @@
+#include <stdio.h>
+#include <string.h>
+#include <stdarg.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "esp_log.h"
+#include "esp_err.h"
+#include "driver/gpio.h"
+#include "driver/uart.h"
+#include "driver/i2c_master.h"
+#include "esp_wifi.h"
+#include "esp_netif.h"
+#include "esp_event.h"
+#include "nvs_flash.h"
+#include "lwip/sockets.h"
+
+/* ======================== WiFi / UDP 配置 ======================== */
+#define WIFI_SSID           "世界是个巨大草台班子"
+#define WIFI_PASS           "huangqijia"
+#define WIFI_MAX_RETRY      5
+#define UDP_TARGET_IP       "192.168.242.208"
+#define UDP_TARGET_PORT     1347
+
+/* JustFloat 帧尾标记: float 正无穷 (0x00, 0x00, 0x80, 0x7F) */
+#define JUSTFLOAT_TAIL      0x7F800000
+
+/* ======================== 调试控制位 ======================== */
+#define DEBUG_SENSOR_UART   1    /* 传感器串口输出 (1=开启, 0=关闭) */
+#define SHT31_DEBUG_LOG     0    /* SHT31 解析调试日志 (1=开启, 0=关闭) */
+
+/* ======================== 硬件引脚配置 ======================== */
+
+/* PIR SR602 人体红外传感器引脚 (数字量) */
+#define PIR_SENSOR_GPIO       GPIO_NUM_13     /* PIR 信号输入引脚 */
+
+/* GY-30 BH1750 光照传感器 I2C 引脚 */
+#define GY30_I2C_SDA_PIN      GPIO_NUM_12    /* I2C SDA */
+#define GY30_I2C_SCL_PIN      GPIO_NUM_11    /* I2C SCL */
+#define GY30_I2C_FREQ_HZ      100000         /* I2C 时钟频率 100kHz */
+#define GY30_SENSOR_ADDR      0x23           /* BH1750 I2C 地址 */
+
+/* SHT31 温湿度传感器 UART 引脚 */
+#define SHT31_UART_PORT       UART_NUM_1     /* UART1 */
+#define SHT31_UART_RX_PIN     GPIO_NUM_4     /* UART RX (接收 SHT31 上报数据) */
+#define SHT31_UART_TX_PIN     GPIO_NUM_5     /* UART TX */
+#define SHT31_UART_BAUD_RATE  9600           /* SHT31 串口波特率 */
+
+/* LED 控制引脚 */
+#define LED_GPIO              GPIO_NUM_21     /* LED 引脚 */
+#define LED_ON_LEVEL          1              /* LED 点亮电平: 1=高电平, 0=低电平 */
+
+/* 光照度阈值: 低于此值且有人时点亮 LED */
+#define LIGHT_THRESHOLD_LUX   200.0f
+
+/* 调试串口输出配置 (使用板载烧录串口 UART0) */
+#define DBG_UART_PORT         UART_NUM_0     /* UART0=板载烧录串口 */
+#define DBG_UART_BAUD_RATE    115200         /* 波特率 */
+
+/* ======================== 任务配置 ======================== */
+#define SENSOR_TASK_STACK_SIZE    4096
+#define SENSOR_TASK_PRIORITY      5
+#define ACTUATOR_TASK_STACK_SIZE  2048
+#define ACTUATOR_TASK_PRIORITY    4
+#define UDP_TASK_STACK_SIZE       4096
+#define UDP_TASK_PRIORITY         3
+#define SENSOR_READ_INTERVAL_MS   1000        /* 传感器读取间隔 (ms) */
+
+static const char *TAG_SR602    = "SR602";
+static const char *TAG_GY30     = "GY30";
+static const char *TAG_SHT31    __attribute__((unused)) = "SHT31";
+static const char *TAG_ACTUATOR = "ACTUATOR";
+static const char *TAG_UDP      = "UDP";
+static const char *TAG_WIFI     = "WIFI";
+
+/* UDP socket 句柄 (wifi_init_sta 创建, udp_task 使用) */
+static int s_udp_socket = -1;
+
+/* ======================== 系统统一数据结构 ======================== */
+
+/**
+ * @brief 系统传感器/执行器数据 (所有任务共享)
+ *
+ * - sensor_task 写入
+ * - actuator_task / mqtt_task 读取
+ * - 通过 s_sys_mutex 互斥保护
+ */
+typedef struct {
+    /* SR602 PIR 人体红外 */
+    uint8_t  pir_detected;       /* 1=检测到人, 0=无人 */
+
+    /* GY-30 BH1750 光照 */
+    float    light_lux;          /* 光照度 (lux) */
+
+    /* SHT31 温湿度 */
+    float    temperature;        /* 温度 (°C) */
+    float    humidity;           /* 湿度 (%RH) */
+
+    /* LED / 执行器状态 */
+    uint8_t  led_cmd;            /* LED 控制指令: 1=应点亮, 0=应熄灭 */
+    uint8_t  led_on;             /* LED 实际状态: 1=亮, 0=灭 */
+
+    /* 时间戳 */
+    uint32_t timestamp;          /* 最近一次更新时间 (tick) */
+} system_data_t;
+
+/* 全局系统数据 & 互斥锁 */
+static system_data_t s_sys_data = {0};
+static SemaphoreHandle_t s_sys_mutex = NULL;
+
+/* I2C 句柄 */
+static i2c_master_bus_handle_t s_i2c_bus = NULL;
+static i2c_master_dev_handle_t s_gy30_dev = NULL;
+
+/* ======================== 调试串口输出 ======================== */
+
+static void dbg_uart_init(void)
+{
+    uart_config_t uart_config = {
+        .baud_rate  = DBG_UART_BAUD_RATE,
+        .data_bits  = UART_DATA_8_BITS,
+        .parity     = UART_PARITY_DISABLE,
+        .stop_bits  = UART_STOP_BITS_1,
+        .flow_ctrl  = UART_HW_FLOWCTRL_DISABLE,
+    };
+    uart_param_config(DBG_UART_PORT, &uart_config);
+    uart_driver_install(DBG_UART_PORT, 256, 0, 0, NULL, 0);
+    ESP_LOGI("SYS", "调试串口 UART%d 初始化完成 (波特率=%d)",
+             DBG_UART_PORT, DBG_UART_BAUD_RATE);
+}
+
+static void dbg_uart_printf(const char *fmt, ...)
+{
+#if DEBUG_SENSOR_UART
+    char buf[128];
+    va_list args;
+    va_start(args, fmt);
+    int len = vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    if (len > 0) {
+        uart_write_bytes(DBG_UART_PORT, buf, len);
+    }
+#endif
+}
+
+/* ======================== SR602 PIR 传感器 ======================== */
+
+static void pir_gpio_init(void)
+{
+    gpio_config_t io_conf = {
+        .pin_bit_mask = (1ULL << PIR_SENSOR_GPIO),
+        .mode         = GPIO_MODE_INPUT,
+        .pull_up_en   = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io_conf);
+}
+
+static uint8_t pir_read(void)
+{
+    return (uint8_t)gpio_get_level(PIR_SENSOR_GPIO);
+}
+
+/* ======================== GY-30 BH1750 光照传感器 ======================== */
+
+static void gy30_i2c_init(void)
+{
+    i2c_master_bus_config_t bus_cfg = {
+        .i2c_port   = I2C_NUM_0,
+        .sda_io_num = GY30_I2C_SDA_PIN,
+        .scl_io_num = GY30_I2C_SCL_PIN,
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .glitch_ignore_cnt = 7,
+        .flags.enable_internal_pullup = true,
+    };
+    ESP_ERROR_CHECK(i2c_new_master_bus(&bus_cfg, &s_i2c_bus));
+
+    i2c_device_config_t dev_cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address  = GY30_SENSOR_ADDR,
+        .scl_speed_hz    = GY30_I2C_FREQ_HZ,
+    };
+    ESP_ERROR_CHECK(i2c_master_bus_add_device(s_i2c_bus, &dev_cfg, &s_gy30_dev));
+
+    ESP_LOGI(TAG_GY30, "I2C 初始化完成 (SDA=GPIO%d, SCL=GPIO%d, 地址=0x%02X)",
+             GY30_I2C_SDA_PIN, GY30_I2C_SCL_PIN, GY30_SENSOR_ADDR);
+}
+
+static float gy30_read_lux(void)
+{
+    uint8_t cmd_power_on = 0x01;
+    uint8_t cmd_measure  = 0x10;
+
+    esp_err_t ret = i2c_master_transmit(s_gy30_dev, &cmd_power_on, 1, 100);
+    if (ret != ESP_OK) return -1.0f;
+
+    ret = i2c_master_transmit(s_gy30_dev, &cmd_measure, 1, 100);
+    if (ret != ESP_OK) return -1.0f;
+
+    vTaskDelay(pdMS_TO_TICKS(200));
+
+    uint8_t data_buf[2] = {0};
+    ret = i2c_master_receive(s_gy30_dev, data_buf, 2, 100);
+    if (ret != ESP_OK) return -1.0f;
+
+    uint16_t raw = ((uint16_t)data_buf[0] << 8) | data_buf[1];
+    return (float)raw / 1.2f;
+}
+
+/* ======================== SHT31 温湿度传感器 (UART) ======================== */
+
+/**
+ * @brief 初始化 SHT31 UART 并切换为手动模式
+ */
+static void sht31_uart_init(void)
+{
+    uart_config_t uart_config = {
+        .baud_rate  = SHT31_UART_BAUD_RATE,
+        .data_bits  = UART_DATA_8_BITS,
+        .parity     = UART_PARITY_DISABLE,
+        .stop_bits  = UART_STOP_BITS_1,
+        .flow_ctrl  = UART_HW_FLOWCTRL_DISABLE,
+    };
+    uart_param_config(SHT31_UART_PORT, &uart_config);
+    uart_set_pin(SHT31_UART_PORT, SHT31_UART_TX_PIN, SHT31_UART_RX_PIN,
+                 UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    uart_driver_install(SHT31_UART_PORT, 512, 0, 0, NULL, 0);
+
+    /* 发送 Hand\r\n 切换为手动模式, 停止自动上报 */
+    vTaskDelay(pdMS_TO_TICKS(500));  /* 等待模块稳定 */
+    const char *cmd_hand = "Hand\r\n";
+    uart_write_bytes(SHT31_UART_PORT, cmd_hand, strlen(cmd_hand));
+    vTaskDelay(pdMS_TO_TICKS(200));
+    /* 清空可能收到的 "OK\r\n" 回复 */
+    uint8_t flush_buf[32];
+    uart_read_bytes(SHT31_UART_PORT, flush_buf, sizeof(flush_buf), pdMS_TO_TICKS(100));
+
+#if SHT31_DEBUG_LOG
+    ESP_LOGI(TAG_SHT31, "UART%d 初始化完成 (RX=GPIO%d, TX=GPIO%d, 波特率=%d, 手动模式)",
+             SHT31_UART_PORT, SHT31_UART_RX_PIN, SHT31_UART_TX_PIN, SHT31_UART_BAUD_RATE);
+#endif
+}
+
+/**
+ * @brief 解析 SHT31 ASCII 字符串
+ *
+ * 模块自动上报格式 (ASCII + \r\n):
+ *   R:xxx.xRH yyy.yC\r\n
+ *
+ * 示例: R:070.0RH 032.4C\r\n
+ *   → 湿度 70.0%RH, 温度 32.4°C
+ *
+ * 字段固定: R后3位整数+1位小数, RH后空格+3位整数+1位小数+C
+ *
+ * @param[in]  buf         接收到的原始数据
+ * @param[in]  len         数据长度
+ * @param[out] temperature 解析出的温度 (°C)
+ * @param[out] humidity    解析出的湿度 (%RH)
+ * @return true 解析成功, false 解析失败
+ */
+static bool sht31_parse_frame(const uint8_t *buf, uint16_t len,
+                               float *temperature, float *humidity)
+{
+#if SHT31_DEBUG_LOG
+    ESP_LOGI(TAG_SHT31, "解析: len=%d, buf[0..17]=%02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X",
+             len, buf[0],buf[1],buf[2],buf[3],buf[4],buf[5],buf[6],buf[7],
+             buf[8],buf[9],buf[10],buf[11],buf[12],buf[13],buf[14],buf[15],
+             len>16?buf[16]:0xFF, len>17?buf[17]:0xFF);
+#endif
+
+    /* 在缓冲区中查找 "R:" 起始标志 */
+    for (int i = 0; i + 15 <= len; i++) {
+        if (buf[i] != 'R' || buf[i + 1] != ':') {
+            continue;
+        }
+
+#if SHT31_DEBUG_LOG
+        ESP_LOGI(TAG_SHT31, "找到R: at %d, 校验: buf[%d]=%02X(R?) buf[%d]=%02X(H?) buf[%d]=%02X(SP?) buf[%d]=%02X(C?)",
+                 i, i+7, buf[i+7], i+8, buf[i+8], i+9, buf[i+9], i+15, buf[i+15]);
+#endif
+
+        /* 期望格式: R:xxx.xRH yyy.yC\r\n  (共16字节) */
+        /* 验证关键位置字符: R在i+7, H在i+8, 空格在i+9, C在i+15 */
+        if (buf[i + 7] != 'R' || buf[i + 8] != 'H' ||
+            buf[i + 9] != ' ' || buf[i + 15] != 'C') {
+#if SHT31_DEBUG_LOG
+            ESP_LOGW(TAG_SHT31, "格式校验失败, 跳过");
+#endif
+            continue;
+        }
+
+        /* 提取湿度字符串 (xxx.x), 位置 i+2 ~ i+6 (5字符) */
+        char hum_str[6] = {0};
+        memcpy(hum_str, &buf[i + 2], 5);
+        hum_str[5] = '\0';
+
+        /* 提取温度字符串 (yyy.y), 位置 i+10 ~ i+14 (5字符) */
+        char temp_str[6] = {0};
+        memcpy(temp_str, &buf[i + 10], 5);
+        temp_str[5] = '\0';
+
+        *humidity    = strtof(hum_str,  NULL);
+        *temperature = strtof(temp_str, NULL);
+
+#if SHT31_DEBUG_LOG
+        ESP_LOGI(TAG_SHT31, "提取: hum_str=%s -> %.1f, temp_str=%s -> %.1f",
+                 hum_str, *humidity, temp_str, *temperature);
+#endif
+
+        /* 合理性检查 */
+#if SHT31_DEBUG_LOG
+        if (*temperature >= -40.0f && *temperature <= 80.0f &&
+            *humidity >= 0.0f && *humidity <= 100.0f) {
+            ESP_LOGI(TAG_SHT31, "解析成功!");
+            return true;
+        }
+        ESP_LOGW(TAG_SHT31, "合理性检查失败: T=%.1f H=%.1f", *temperature, *humidity);
+#else
+        if (*temperature >= -40.0f && *temperature <= 80.0f &&
+            *humidity >= 0.0f && *humidity <= 100.0f) {
+            return true;
+        }
+#endif
+    }
+
+#if SHT31_DEBUG_LOG
+    ESP_LOGW(TAG_SHT31, "未找到有效帧");
+#endif
+    return false;
+}
+
+/**
+ * @brief 轮询读取 SHT31 温湿度
+ *
+ * 发送 Read\r\n 命令, 等待模块回复 R:xxx.xRH yyy.yC\r\n
+ * 轮询间隔与 SENSOR_READ_INTERVAL_MS 一致
+ *
+ * @param[out] temperature 解析出的温度 (°C)
+ * @param[out] humidity    解析出的湿度 (%RH)
+ * @return true 读取并解析成功, false 失败
+ */
+static bool sht31_read(float *temperature, float *humidity)
+{
+    /* 1. 清空接收缓冲区, 避免残留旧数据 */
+    uint8_t flush_buf[64];
+    uart_read_bytes(SHT31_UART_PORT, flush_buf, sizeof(flush_buf), pdMS_TO_TICKS(50));
+
+    /* 2. 发送 Read 命令 */
+    const char *cmd_read = "Read\r\n";
+    uart_write_bytes(SHT31_UART_PORT, cmd_read, strlen(cmd_read));
+
+    /* 3. 等待回复 (最多 500ms) */
+    uint8_t rx_buf[64];
+    int len = uart_read_bytes(SHT31_UART_PORT, rx_buf, sizeof(rx_buf),
+                              pdMS_TO_TICKS(500));
+    if (len <= 0) {
+#if SHT31_DEBUG_LOG
+        ESP_LOGW(TAG_SHT31, "SHT31 无响应");
+#endif
+        return false;
+    }
+
+    /* 打印原始数据便于调试 */
+#if SHT31_DEBUG_LOG
+    char hex_str[128] = {0};
+    for (int i = 0; i < len && i < 32; i++) {
+        snprintf(hex_str + i * 3, sizeof(hex_str) - i * 3, "%02X ", rx_buf[i]);
+    }
+    ESP_LOGI(TAG_SHT31, "收到 %d 字节: [%s]", len, hex_str);
+#endif
+
+    /* 4. 解析 ASCII 帧 R:xxx.xRH yyy.yC */
+    return sht31_parse_frame(rx_buf, len, temperature, humidity);
+}
+
+/* ======================== LED 执行器 ======================== */
+
+static void led_gpio_init(void)
+{
+    gpio_config_t io_conf = {
+        .pin_bit_mask = (1ULL << LED_GPIO),
+        .mode         = GPIO_MODE_OUTPUT,
+        .pull_up_en   = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io_conf);
+    gpio_set_level(LED_GPIO, LED_ON_LEVEL ? 0 : 1);
+}
+
+/**
+ * @brief 执行器控制任务: 有人且照度<阈值时点亮LED
+ */
+static void actuator_task(void *pvParameters)
+{
+    ESP_LOGI(TAG_ACTUATOR, "执行器控制任务已启动 (GPIO=%d, 阈值=%.0f lux)",
+             LED_GPIO, LIGHT_THRESHOLD_LUX);
+
+    bool led_on = false;
+
+    while (1) {
+        uint8_t pir;
+        float   lux;
+
+        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+            pir = s_sys_data.pir_detected;
+            lux = s_sys_data.light_lux;
+            xSemaphoreGive(s_sys_mutex);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
+        /* 判断: 有人 且 照度 < 阈值 → 点亮LED */
+        bool should_on = (pir == 1) && (lux < LIGHT_THRESHOLD_LUX);
+
+        if (should_on != led_on) {
+            led_on = should_on;
+            gpio_set_level(LED_GPIO, led_on ? LED_ON_LEVEL : (1 - LED_ON_LEVEL));
+
+            /* 更新系统数据中的 LED 状态 */
+            if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+                s_sys_data.led_cmd = should_on ? 1 : 0;
+                s_sys_data.led_on  = led_on ? 1 : 0;
+                xSemaphoreGive(s_sys_mutex);
+            }
+
+            ESP_LOGI(TAG_ACTUATOR, "LED %s (PIR=%s, 光照=%.1f lux)",
+                     led_on ? "点亮 ✓" : "熄灭",
+                     pir ? "有人" : "无人", lux);
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+}
+
+/* ======================== 传感器采集任务 ======================== */
+
+/**
+ * @brief 传感器采集任务 (SR602 PIR + GY-30 光照 + SHT31 温湿度)
+ *
+ * 所有传感器的读取均在此任务中完成
+ */
+static void sensor_task(void *pvParameters)
+{
+    ESP_LOGI(TAG_SR602, "传感器采集任务已启动");
+    ESP_LOGI(TAG_SR602, "  PIR  = GPIO%d", PIR_SENSOR_GPIO);
+    ESP_LOGI(TAG_GY30,  "  GY30 = SDA:%d SCL:%d", GY30_I2C_SDA_PIN, GY30_I2C_SCL_PIN);
+#if SHT31_DEBUG_LOG
+    ESP_LOGI(TAG_SHT31, "  SHT31= UART%d RX:%d TX:%d", SHT31_UART_PORT, SHT31_UART_RX_PIN, SHT31_UART_TX_PIN);
+#endif
+
+    while (1) {
+        /* ---- 1. 读取 SR602 PIR 状态 ---- */
+        uint8_t level = pir_read();
+        dbg_uart_printf("[SR602] 数字量: %s\r\n", level ? "有人" : "无人");
+
+        /* ---- 2. 读取 GY-30 光照度 ---- */
+        float lux = gy30_read_lux();
+        if (lux >= 0.0f) {
+            dbg_uart_printf("[GY30] 光照度: %.1f lux\r\n", lux);
+        } else {
+            ESP_LOGW(TAG_GY30, "GY-30 读取失败");
+            lux = 0.0f;
+        }
+
+        /* ---- 3. 读取 SHT31 温湿度 (UART 自动上报) ---- */
+        float temp = 0.0f, hum = 0.0f;
+        if (sht31_read(&temp, &hum)) {
+            dbg_uart_printf("[SHT31] 温度: %.1f °C, 湿度: %.1f %%RH\r\n", temp, hum);
+#if SHT31_DEBUG_LOG
+            ESP_LOGI(TAG_SHT31, "温度=%.1f°C, 湿度=%.1f%%RH", temp, hum);
+#endif
+        }
+
+        /* ---- 4. 统一更新系统数据 ---- */
+        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+            s_sys_data.pir_detected = level;
+            s_sys_data.light_lux    = lux;
+            s_sys_data.temperature  = temp;
+            s_sys_data.humidity     = hum;
+            s_sys_data.timestamp    = xTaskGetTickCount();
+            xSemaphoreGive(s_sys_mutex);
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(SENSOR_READ_INTERVAL_MS));
+    }
+}
+
+/* ======================== WiFi STA 初始化 ======================== */
+
+static void wifi_event_handler(void *arg, esp_event_base_t event_base,
+                               int32_t event_id, void *event_data)
+{
+    static int retry_count = 0;
+
+    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        if (retry_count < WIFI_MAX_RETRY) {
+            esp_wifi_connect();
+            retry_count++;
+            ESP_LOGW(TAG_WIFI, "重连中... (%d/%d)", retry_count, WIFI_MAX_RETRY);
+        } else {
+            ESP_LOGE(TAG_WIFI, "WiFi 连接失败, 已达最大重试次数");
+        }
+    } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
+        retry_count = 0;
+        ESP_LOGI(TAG_WIFI, "已获取 IP: " IPSTR, IP2STR(&event->ip_info.ip));
+    }
+}
+
+static void wifi_init_sta(void)
+{
+    /* 初始化 NVS (WiFi 校准数据存储需要) */
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        nvs_flash_init();
+    }
+
+    /* 初始化 TCP/IP 协议栈 */
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_create_default_wifi_sta();
+
+    /* 注册事件处理器 */
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                        &wifi_event_handler, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                        &wifi_event_handler, NULL, NULL));
+
+    /* 配置并启动 WiFi */
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+
+    wifi_config_t wifi_cfg = {
+        .sta = {
+            .ssid = WIFI_SSID,
+            .password = WIFI_PASS,
+        },
+    };
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg));
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+    ESP_LOGI(TAG_WIFI, "WiFi STA 初始化完成, 正在连接 \"%s\"...", WIFI_SSID);
+
+    /* 等待获取 IP (最多 15 秒) */
+    ESP_LOGI(TAG_WIFI, "等待获取 IP...");
+    int wait_ticks = 150;
+    while (wait_ticks-- > 0) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+
+    /* 创建 UDP socket */
+    s_udp_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s_udp_socket < 0) {
+        ESP_LOGE(TAG_UDP, "UDP socket 创建失败: errno=%d", errno);
+    } else {
+        ESP_LOGI(TAG_UDP, "UDP socket 创建成功 (fd=%d), 目标 %s:%d",
+                 s_udp_socket, UDP_TARGET_IP, UDP_TARGET_PORT);
+    }
+}
+
+/* ======================== UDP 数据上报任务 ======================== */
+
+/**
+ * @brief UDP 数据上报任务 (JustFloat 协议)
+ *
+ * 每秒从 s_sys_data 读取传感器数据并打包为 JustFloat 格式发送:
+ *   [温度(float)][湿度(float)][光照(float)][PIR(float)][帧尾 0x7F800000]
+ *
+ * 目标: PC (192.168.242.208:1347), 协议: UDP
+ */
+static void udp_task(void *pvParameters)
+{
+    ESP_LOGI(TAG_UDP, "UDP 上报任务已启动 (间隔=%d ms)", SENSOR_READ_INTERVAL_MS);
+
+    /* 构建目标地址 */
+    struct sockaddr_in dest_addr = {0};
+    dest_addr.sin_family = AF_INET;
+    dest_addr.sin_port = htons(UDP_TARGET_PORT);
+    inet_aton(UDP_TARGET_IP, &dest_addr.sin_addr);
+
+    while (1) {
+        /* 读取系统共享数据 */
+        float temperature, humidity, light_lux, pir_f;
+
+        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+            temperature = s_sys_data.temperature;
+            humidity    = s_sys_data.humidity;
+            light_lux   = s_sys_data.light_lux;
+            pir_f       = (float)s_sys_data.pir_detected;
+            xSemaphoreGive(s_sys_mutex);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
+        /* 打包 JustFloat 帧: 4通道 float + 帧尾 (小端序) */
+        float frame[5];
+        frame[0] = temperature;
+        frame[1] = humidity;
+        frame[2] = light_lux;
+        frame[3] = pir_f;
+        /* 帧尾: float 正无穷 (0x7F800000) */
+        uint32_t tail = JUSTFLOAT_TAIL;
+        memcpy(&frame[4], &tail, sizeof(float));
+
+        if (s_udp_socket >= 0) {
+            int sent = sendto(s_udp_socket, frame, sizeof(frame), 0,
+                             (struct sockaddr *)&dest_addr, sizeof(dest_addr));
+            if (sent < 0) {
+                ESP_LOGW(TAG_UDP, "UDP 发送失败: errno=%d", errno);
+            } else {
+                ESP_LOGI(TAG_UDP, "UDP 已上报: T=%.1f°C H=%.1f%% Lux=%.1f PIR=%.0f",
+                         temperature, humidity, light_lux, pir_f);
+            }
+        }
+
+        /* ---- 非阻塞接收 PC 发来的 UDP 消息 ---- */
+        uint8_t rx_buf[128];
+        int rx_len = recvfrom(s_udp_socket, rx_buf, sizeof(rx_buf) - 1,
+                              MSG_DONTWAIT, NULL, NULL);
+        if (rx_len > 0) {
+            rx_buf[rx_len] = 0;
+            ESP_LOGI(TAG_UDP, "收到 PC 消息 (%d 字节): %s", rx_len, rx_buf);
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(SENSOR_READ_INTERVAL_MS));
+    }
+}
+
+/* ======================== 主函数 ======================== */
+
+void app_main(void)
+{
+    /* 创建互斥锁 */
+    s_sys_mutex = xSemaphoreCreateMutex();
+
+    /* 初始化硬件外设 */
+    pir_gpio_init();
+    gy30_i2c_init();
+    led_gpio_init();
+    dbg_uart_init();
+    sht31_uart_init();
+
+    /* 初始化 WiFi (阻塞等待连接 + 创建 UDP socket) */
+    wifi_init_sta();
+
+    /* 创建任务 */
+    xTaskCreate(sensor_task,    "sensor_task",    SENSOR_TASK_STACK_SIZE,
+                NULL, SENSOR_TASK_PRIORITY, NULL);
+    xTaskCreate(actuator_task,  "actuator_task",  ACTUATOR_TASK_STACK_SIZE,
+                NULL, ACTUATOR_TASK_PRIORITY, NULL);
+    xTaskCreate(udp_task,       "udp_task",       UDP_TASK_STACK_SIZE,
+                NULL, UDP_TASK_PRIORITY, NULL);
+
+    ESP_LOGI("SYS", "系统启动完成! (传感器串口输出: %s, UDP上报: %s:%d)",
+             DEBUG_SENSOR_UART ? "开启" : "关闭", UDP_TARGET_IP, UDP_TARGET_PORT);
+}
