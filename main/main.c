@@ -25,14 +25,17 @@
 #define WIFI_PASS           "a9123456"
 #define WIFI_MAX_RETRY      5
 
-/* UDP 调试开关: 0=禁用(比赛), 1=启用(开发调试VOFA+) */
-#define UDP_ENABLE          0
-#define UDP_TARGET_IP       "192.168.242.208"
-#define UDP_TARGET_PORT     1347
+/* UDP 开关: 0=禁用, 1=启用 (收大禹数据 + Broker 自动发现) */
+#define UDP_ENABLE          1
+#define UDP_RX_PORT         1350    /* 收大禹 UDP 数据 */
+#define UDP_SEND_PORT       1351    /* 发大禹 UDP (→ broker) */
+#define UDP_BEACON_PORT     1346    /* 监听 Broker beacon (自动发现 IP) */
 
-/* ======================== MQTT 配置 (拿到大禹信息后填入) ======================== */
-#define MQTT_BROKER_IP      "192.168.3.7"         /* PC 上的 Mosquitto Broker */
-#define MQTT_BROKER_PORT    1883
+/* MQTT Broker — beacon 自动发现优先, 下面为 fallback */
+static char  s_broker_ip[32] = "192.168.3.7";
+static int   s_broker_port    = 1883;
+#define MQTT_BROKER_IP      s_broker_ip           /* 指向动态变量 */
+#define MQTT_BROKER_PORT    s_broker_port
 
 /* 传输层加密: 公共 Broker 没有证书, 先用明文验证, 拿到大禹证书后切 TLS */
 #define MQTT_USE_TLS        0
@@ -44,8 +47,11 @@
 /* ======================== 多协议支持 ======================== */
 #define DEVICE_ID           "esp32"              /* 设备标识, 大禹靠它识别 */
 #define PROTO_ENABLE_MQTT   1                    /* MQTT 协议 */
-#define PROTO_ENABLE_HTTP   1                    /* HTTP 协议 */
+#define PROTO_ENABLE_HTTP   0                    /* HTTP 协议 (测试连通时关闭) */
 #define PROTO_ENABLE_COAP   0                    /* CoAP 协议(预留) */
+
+/* 密钥协商开关: 0=关闭(仅测试连通), 1=启用(加密验证) */
+#define KEY_EXCHANGE_ENABLE 0
 
 /* HTTP 配置 (拿到大禹地址后填入) */
 #define HTTP_TARGET_URL     "http://192.168.3.7:8080/api/sensor"
@@ -615,19 +621,81 @@ static void wifi_init_sta(void)
     }
 
 #if UDP_ENABLE
-    /* 创建 UDP socket */
+    /* 创建 UDP 监听 socket (接收大禹广播) */
     s_udp_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s_udp_socket < 0) {
         ESP_LOGE(TAG_UDP, "UDP socket 创建失败: errno=%d", errno);
     } else {
-        ESP_LOGI(TAG_UDP, "UDP socket 创建成功 (fd=%d), 目标 %s:%d",
-                 s_udp_socket, UDP_TARGET_IP, UDP_TARGET_PORT);
+        /* 绑定端口, 监听广播 */
+        struct sockaddr_in bind_addr = {0};
+        bind_addr.sin_family = AF_INET;
+        bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        bind_addr.sin_port = htons(UDP_RX_PORT);
+        if (bind(s_udp_socket, (struct sockaddr *)&bind_addr,
+                 sizeof(bind_addr)) == 0) {
+            ESP_LOGI(TAG_UDP, "UDP 监听端口 %d 成功 (fd=%d)",
+                     UDP_RX_PORT, s_udp_socket);
+        } else {
+            ESP_LOGE(TAG_UDP, "UDP 绑定端口 %d 失败: errno=%d",
+                     UDP_RX_PORT, errno);
+        }
     }
 #endif
 }
 
 #if UDP_ENABLE
-/* ======================== UDP 数据上报任务 ======================== */
+/* ======================== Broker 自动发现 (beacon) ======================== */
+
+/**
+ * @brief 监听 UDP beacon, 自动获取 Broker IP 和端口
+ *
+ * 大禹的 broker.js 每 5 秒在 1346 端口广播:
+ *   {"type":"beacon","broker_ip":"192.168.3.7","mqtt_port":1883,...}
+ *
+ * 本函数阻塞等待 beacon, 最长等 15 秒, 超时用 fallback IP
+ */
+static void beacon_discover(void)
+{
+    int beacon_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (beacon_sock < 0) return;
+
+    struct sockaddr_in bind_addr = {0};
+    bind_addr.sin_family = AF_INET;
+    bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    bind_addr.sin_port = htons(UDP_BEACON_PORT);
+    bind(beacon_sock, (struct sockaddr *)&bind_addr, sizeof(bind_addr));
+
+    ESP_LOGI("SYS", "等待 Broker beacon (端口 %d)...", UDP_BEACON_PORT);
+
+    uint8_t buf[256];
+    int max_wait = 150;  /* 15 秒 */
+    while (max_wait-- > 0) {
+        int len = recvfrom(beacon_sock, buf, sizeof(buf) - 1,
+                           MSG_DONTWAIT, NULL, NULL);
+        if (len > 0) {
+            buf[len] = '\0';
+            /* 简单解析 JSON: 找 "broker_ip" 字段 */
+            char *ip_start = strstr((char *)buf, "\"broker_ip\":\"");
+            if (ip_start) {
+                ip_start += 13;  /* 跳过 "broker_ip":" */
+                char *ip_end = strchr(ip_start, '"');
+                if (ip_end) {
+                    size_t ip_len = ip_end - ip_start;
+                    if (ip_len < sizeof(s_broker_ip)) {
+                        memcpy(s_broker_ip, ip_start, ip_len);
+                        s_broker_ip[ip_len] = '\0';
+                        ESP_LOGI("SYS", "Beacon 发现 Broker: %s", s_broker_ip);
+                        break;
+                    }
+                }
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    close(beacon_sock);
+}
+
+/* ======================== UDP 数据接收任务 ======================== */
 
 /**
  * @brief UDP 数据上报任务 (JustFloat 协议)
@@ -639,60 +707,63 @@ static void wifi_init_sta(void)
  */
 static void udp_task(void *pvParameters)
 {
-    ESP_LOGI(TAG_UDP, "UDP 上报任务已启动 (间隔=%d ms)", SENSOR_READ_INTERVAL_MS);
+    ESP_LOGI(TAG_UDP, "UDP 监听任务已启动 (RX=%d TX→broker:%d)",
+             UDP_RX_PORT, UDP_SEND_PORT);
 
-    /* 构建目标地址 */
-    struct sockaddr_in dest_addr = {0};
-    dest_addr.sin_family = AF_INET;
-    dest_addr.sin_port = htons(UDP_TARGET_PORT);
-    inet_aton(UDP_TARGET_IP, &dest_addr.sin_addr);
+    /* 发送目标: broker (每次发送前更新 IP, 因为 s_broker_ip 会被 beacon 更新) */
+    struct sockaddr_in send_addr = {0};
+    send_addr.sin_family = AF_INET;
+    send_addr.sin_port = htons(UDP_SEND_PORT);
+
+    TickType_t last_send_tick = 0;
 
     while (1) {
-        /* 读取系统共享数据 */
-        float temperature, humidity, light_lux, pir_f;
+        /* ---- 非阻塞接收 ---- */
+        uint8_t rx_buf[256];
+        struct sockaddr_in from_addr = {0};
+        socklen_t from_len = sizeof(from_addr);
 
-        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
-            temperature = s_sys_data.temperature;
-            humidity    = s_sys_data.humidity;
-            light_lux   = s_sys_data.light_lux;
-            pir_f       = (float)s_sys_data.pir_detected;
-            xSemaphoreGive(s_sys_mutex);
-        } else {
-            vTaskDelay(pdMS_TO_TICKS(100));
-            continue;
-        }
-
-        /* 打包 JustFloat 帧: 4通道 float + 帧尾 (小端序) */
-        float frame[5];
-        frame[0] = temperature;
-        frame[1] = humidity;
-        frame[2] = light_lux;
-        frame[3] = pir_f;
-        /* 帧尾: float 正无穷 (0x7F800000) */
-        uint32_t tail = JUSTFLOAT_TAIL;
-        memcpy(&frame[4], &tail, sizeof(float));
-
-        if (s_udp_socket >= 0) {
-            int sent = sendto(s_udp_socket, frame, sizeof(frame), 0,
-                             (struct sockaddr *)&dest_addr, sizeof(dest_addr));
-            if (sent < 0) {
-                ESP_LOGW(TAG_UDP, "UDP 发送失败: errno=%d", errno);
-            } else {
-                ESP_LOGI(TAG_UDP, "UDP 已上报: T=%.1f°C H=%.1f%% Lux=%.1f PIR=%.0f",
-                         temperature, humidity, light_lux, pir_f);
-            }
-        }
-
-        /* ---- 非阻塞接收 PC 发来的 UDP 消息 ---- */
-        uint8_t rx_buf[128];
         int rx_len = recvfrom(s_udp_socket, rx_buf, sizeof(rx_buf) - 1,
-                              MSG_DONTWAIT, NULL, NULL);
+                              MSG_DONTWAIT,
+                              (struct sockaddr *)&from_addr, &from_len);
         if (rx_len > 0) {
-            rx_buf[rx_len] = 0;
-            ESP_LOGI(TAG_UDP, "收到 PC 消息 (%d 字节): %s", rx_len, rx_buf);
+            rx_buf[rx_len] = '\0';
+            char sender_ip[32];
+            inet_ntop(AF_INET, &from_addr.sin_addr, sender_ip, sizeof(sender_ip));
+            ESP_LOGI(TAG_UDP, "收到大禹 UDP (%s:%d): %s",
+                     sender_ip, ntohs(from_addr.sin_port), rx_buf);
         }
 
-        vTaskDelay(pdMS_TO_TICKS(SENSOR_READ_INTERVAL_MS));
+        /* ---- 每秒发送传感器数据给大禹 ---- */
+        if (xTaskGetTickCount() - last_send_tick >= pdMS_TO_TICKS(1000)) {
+            last_send_tick = xTaskGetTickCount();
+
+            /* 从共享数据读取 */
+            float temp = 0, hum = 0, lux = 0;
+            uint8_t pir = 0;
+            if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+                temp = s_sys_data.temperature;
+                hum  = s_sys_data.humidity;
+                lux  = s_sys_data.light_lux;
+                pir  = s_sys_data.pir_detected;
+                xSemaphoreGive(s_sys_mutex);
+            }
+
+            char send_buf[256];
+            int send_len = snprintf(send_buf, sizeof(send_buf),
+                                    "{\"type\":\"sensor\",\"dev\":\"esp32\","
+                                    "\"temperature\":%.1f,\"humidity\":%.1f,"
+                                    "\"light\":%.1f,\"pir\":%d}",
+                                    temp, hum, lux, pir);
+            /* 每次用最新 IP (beacon 可能刚更新 s_broker_ip) */
+            inet_aton(s_broker_ip, &send_addr.sin_addr);
+            sendto(s_udp_socket, send_buf, send_len, 0,
+                   (struct sockaddr *)&send_addr, sizeof(send_addr));
+            ESP_LOGI(TAG_UDP, "UDP 已发送传感器数据 → %s:%d",
+                     s_broker_ip, UDP_SEND_PORT);
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
 #endif /* UDP_ENABLE */
@@ -715,11 +786,12 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
         esp_mqtt_client_subscribe(s_mqtt_client, MQTT_TOPIC_SUB, 0);
         ESP_LOGI(TAG_MQTT, "已订阅 topic: %s", MQTT_TOPIC_SUB);
 
-        /* 订阅密钥协商 topic (明文, 不加密) */
+#if KEY_EXCHANGE_ENABLE
+        /* 订阅密钥协商 topic */
         esp_mqtt_client_subscribe(s_mqtt_client, KEY_MQTT_TOPIC, 0);
         ESP_LOGI(TAG_MQTT, "已订阅密钥协商 topic: %s", KEY_MQTT_TOPIC);
 
-        /* 发布本机 ECDH 公钥, 发起密钥协商 */
+        /* 发布本机 ECDH 公钥 */
         {
             uint8_t pubkey[KEY_PUBKEY_MAX_LEN];
             size_t  pubkey_len = 0;
@@ -729,6 +801,7 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
                 ESP_LOGI(TAG_KEY, "已发布本机 ECDH 公钥 (%d 字节)", pubkey_len);
             }
         }
+#endif
         break;
 
     case MQTT_EVENT_DISCONNECTED:
@@ -737,7 +810,8 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
 
     case MQTT_EVENT_DATA:
     {
-        /* ---- 密钥协商 topic: 明文处理, 不加密 ---- */
+#if KEY_EXCHANGE_ENABLE
+        /* ---- 密钥协商 topic ---- */
         if (ev->topic_len == strlen(KEY_MQTT_TOPIC) &&
             memcmp(ev->topic, KEY_MQTT_TOPIC, ev->topic_len) == 0) {
 
@@ -747,17 +821,18 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
                 const key_material_t *keys = key_layer_get_keys();
                 if (keys) {
                     ESP_LOGI(TAG_KEY, "密钥协商成功! AES+SM4 密钥已派生并存入 NVS");
-                    /* TODO: 发布协商完成确认 */
                 }
             } else {
                 ESP_LOGW(TAG_KEY, "密钥协商失败, 等待下次尝试");
             }
             break;
         }
+#endif
 
-        /* ---- 普通数据 topic: 需解密 ---- */
-        ESP_LOGI(TAG_MQTT, "收到消息: topic=%.*s, %d 字节",
-                 ev->topic_len, ev->topic, ev->data_len);
+        /* ---- 接收大禹发来的数据, 打印到串口 ---- */
+        ESP_LOGI(TAG_MQTT, "收到大禹消息 [%.*s]: %.*s",
+                 ev->topic_len, ev->topic,
+                 ev->data_len, ev->data);
 
 #if CRYPTO_ENABLE
         /* 解包: [IV(12B)][AUTH_TAG(16B)][CIPHERTEXT(NB)] */
@@ -810,6 +885,11 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
 static void mqtt_task(void *pvParameters)
 {
     ESP_LOGI(TAG_MQTT, "MQTT 任务已启动");
+
+    /* ---- 0. 自动发现 Broker (UDP beacon 1346) ---- */
+#if UDP_ENABLE
+    beacon_discover();
+#endif
 
     /* ---- 1. 构造 Broker URI ---- */
     char broker_uri[128];
@@ -1031,12 +1111,14 @@ void app_main(void)
     /* 初始化 WiFi (阻塞等待连接 + 创建 UDP socket) */
     wifi_init_sta();
 
+#if KEY_EXCHANGE_ENABLE
     /* 初始化密钥层 (ECDH 密钥对生成 + NVS 恢复) */
     if (key_layer_init()) {
         ESP_LOGI("SYS", "密钥层初始化完成 (ECDH + HKDF)");
     } else {
         ESP_LOGW("SYS", "密钥层初始化失败, 加密功能不可用");
     }
+#endif
 
     /* 创建任务 */
     xTaskCreate(sensor_task,    "sensor_task",    SENSOR_TASK_STACK_SIZE,
