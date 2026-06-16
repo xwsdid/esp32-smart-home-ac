@@ -2,4 +2,4 @@ idf_component_register(SRCS "main.c" "crypto_layer.c" "key_layer.c"
                     INCLUDE_DIRS "."
                     REQUIRES esp_driver_gpio esp_driver_uart esp_driver_i2c
                              esp_wifi esp_netif esp_event nvs_flash
-                             mqtt mbedtls)
+                             mqtt mbedtls esp_http_client)

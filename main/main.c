@@ -15,6 +15,7 @@
 #include "nvs_flash.h"
 #include "lwip/sockets.h"
 #include "mqtt_client.h"
+#include "esp_http_client.h"
 #include "crypto_layer.h"
 #include "key_layer.h"
 #include "esp_random.h"
@@ -39,6 +40,15 @@
 
 #define MQTT_TOPIC_PUB      "esp32/sensor"       /* TODO: 上报传感器数据 topic */
 #define MQTT_TOPIC_SUB      "dayu/cmd"           /* TODO: 订阅指令 topic */
+
+/* ======================== 多协议支持 ======================== */
+#define DEVICE_ID           "esp32"              /* 设备标识, 大禹靠它识别 */
+#define PROTO_ENABLE_MQTT   1                    /* MQTT 协议 */
+#define PROTO_ENABLE_HTTP   1                    /* HTTP 协议 */
+#define PROTO_ENABLE_COAP   0                    /* CoAP 协议(预留) */
+
+/* HTTP 配置 (拿到大禹地址后填入) */
+#define HTTP_TARGET_URL     "http://192.168.xxx.xxx:8080/api/sensor" /* TODO */
 
 /* 数据层加密开关: 0=明文JSON, 1=AES-256-GCM加密 (先关掉验证MQTT连通, 通了再开) */
 #define CRYPTO_ENABLE       0
@@ -97,6 +107,10 @@ static const char s_mqtt_ca_cert[] =
 #endif
 #define MQTT_TASK_STACK_SIZE      6144
 #define MQTT_TASK_PRIORITY        4
+#if PROTO_ENABLE_HTTP
+#define HTTP_TASK_STACK_SIZE      6144
+#define HTTP_TASK_PRIORITY        3
+#endif
 #define SENSOR_READ_INTERVAL_MS   1000        /* 传感器读取间隔 (ms) */
 
 static const char *TAG_SR602    = "SR602";
@@ -108,6 +122,9 @@ static const char *TAG_UDP      = "UDP";
 #endif
 static const char *TAG_WIFI     = "WIFI";
 static const char *TAG_MQTT     = "MQTT";
+#if PROTO_ENABLE_HTTP
+static const char *TAG_HTTP     = "HTTP";
+#endif
 static const char *TAG_KEY      = "KEY";
 
 #if UDP_ENABLE
@@ -843,10 +860,12 @@ static void mqtt_task(void *pvParameters)
             continue;
         }
 
-        /* ---- 构造 JSON payload ---- */
+        /* ---- 构造 JSON payload (协议标识 + 设备ID + 传感器数据) ---- */
         char json_buf[256];
         int json_len = snprintf(json_buf, sizeof(json_buf),
-                                "{\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d}",
+                                "{\"proto\":\"mqtt\",\"dev\":\"%s\","
+                                "\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d}",
+                                DEVICE_ID,
                                 temperature, humidity, light_lux, pir);
 
         int publish_len = 0;
@@ -898,6 +917,103 @@ static void mqtt_task(void *pvParameters)
     }
 }
 
+#if PROTO_ENABLE_HTTP
+/* ======================== HTTP 数据上报任务 ======================== */
+
+/**
+ * @brief HTTP 任务 — POST 加密传感器数据到大禹
+ *
+ * 与 MQTT 任务共享同一套加密层 (crypto_layer),
+ * 换协议只需改 proto 字段, 加密逻辑完全不变。
+ *
+ * 数据格式: POST /api/sensor  Body: [IV][TAG][AES密文]
+ * 大禹收到后根据 JSON 里的 "proto":"http" 知道来自 HTTP 通道
+ */
+static void http_task(void *pvParameters)
+{
+    ESP_LOGI(TAG_HTTP, "HTTP 任务已启动 (间隔=%d ms)", SENSOR_READ_INTERVAL_MS);
+
+    /* 解析目标 URL: host + port + path */
+    esp_http_client_config_t http_cfg = {
+        .url = HTTP_TARGET_URL,
+        .timeout_ms = 5000,
+    };
+    esp_http_client_handle_t http_client = esp_http_client_init(&http_cfg);
+
+    while (1) {
+        float temperature, humidity, light_lux;
+        uint8_t pir;
+
+        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+            temperature = s_sys_data.temperature;
+            humidity    = s_sys_data.humidity;
+            light_lux   = s_sys_data.light_lux;
+            pir         = s_sys_data.pir_detected;
+            xSemaphoreGive(s_sys_mutex);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
+        /* ---- 构造 JSON (proto=http 区分通道) ---- */
+        char json_buf[256];
+        int json_len = snprintf(json_buf, sizeof(json_buf),
+                                "{\"proto\":\"http\",\"dev\":\"%s\","
+                                "\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d}",
+                                DEVICE_ID,
+                                temperature, humidity, light_lux, pir);
+
+#if CRYPTO_ENABLE
+        /* ---- 数据层加密: AES-256-GCM (与 MQTT 共用同一套) ---- */
+        uint8_t iv[AES_IV_LEN];
+        esp_fill_random(iv, sizeof(iv));
+        uint8_t ciphertext[256], auth_tag[AES_TAG_LEN];
+        size_t cipher_len = 0;
+
+        if (crypto_aes_encrypt((uint8_t *)json_buf, json_len,
+                               iv, sizeof(iv),
+                               ciphertext, &cipher_len,
+                               auth_tag, sizeof(auth_tag))) {
+            /* 组包: [IV][TAG][密文], 放入 HTTP body */
+            uint8_t body[300];
+            memcpy(body,                iv,        AES_IV_LEN);
+            memcpy(body + AES_IV_LEN,   auth_tag,  AES_TAG_LEN);
+            memcpy(body + AES_IV_LEN + AES_TAG_LEN, ciphertext, cipher_len);
+            int body_len = AES_IV_LEN + AES_TAG_LEN + cipher_len;
+
+            esp_http_client_set_method(http_client, HTTP_METHOD_POST);
+            esp_http_client_set_header(http_client, "Content-Type",
+                                       "application/octet-stream");
+            esp_http_client_set_post_field(http_client,
+                                           (char *)body, body_len);
+            esp_err_t err = esp_http_client_perform(http_client);
+            if (err == ESP_OK) {
+                ESP_LOGI(TAG_HTTP, "HTTP POST 成功 [AES]: %d 字节", body_len);
+            } else {
+                ESP_LOGW(TAG_HTTP, "HTTP POST 失败: %d", err);
+            }
+        }
+#else
+        /* 明文模式: POST JSON */
+        esp_http_client_set_method(http_client, HTTP_METHOD_POST);
+        esp_http_client_set_header(http_client, "Content-Type",
+                                   "application/json");
+        esp_http_client_set_post_field(http_client, json_buf, json_len);
+        esp_err_t err = esp_http_client_perform(http_client);
+        if (err == ESP_OK) {
+            ESP_LOGI(TAG_HTTP, "HTTP POST 成功 [明文]: %s", json_buf);
+        } else {
+            ESP_LOGW(TAG_HTTP, "HTTP POST 失败: %d", err);
+        }
+#endif
+
+        vTaskDelay(pdMS_TO_TICKS(SENSOR_READ_INTERVAL_MS));
+    }
+
+    esp_http_client_cleanup(http_client);
+}
+#endif /* PROTO_ENABLE_HTTP */
+
 /* ======================== 主函数 ======================== */
 
 void app_main(void)
@@ -933,7 +1049,13 @@ void app_main(void)
 #endif
     xTaskCreate(mqtt_task,      "mqtt_task",      MQTT_TASK_STACK_SIZE,
                 NULL, MQTT_TASK_PRIORITY, NULL);
+#if PROTO_ENABLE_HTTP
+    xTaskCreate(http_task,      "http_task",      HTTP_TASK_STACK_SIZE,
+                NULL, HTTP_TASK_PRIORITY, NULL);
+#endif
 
-    ESP_LOGI("SYS", "系统启动完成! (传感器串口输出: %s, UDP上报: %s:%d)",
-             DEBUG_SENSOR_UART ? "开启" : "关闭", UDP_TARGET_IP, UDP_TARGET_PORT);
+    ESP_LOGI("SYS", "系统启动完成! MQTT:%s HTTP:%s COAP:%s",
+             PROTO_ENABLE_MQTT ? "ON" : "OFF",
+             PROTO_ENABLE_HTTP ? "ON" : "OFF",
+             PROTO_ENABLE_COAP ? "ON" : "OFF");
 }
