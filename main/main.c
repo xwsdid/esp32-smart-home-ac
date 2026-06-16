@@ -16,6 +16,7 @@
 #include "lwip/sockets.h"
 #include "mqtt_client.h"
 #include "crypto_layer.h"
+#include "key_layer.h"
 #include "esp_random.h"
 
 /* ======================== WiFi / UDP 配置 ======================== */
@@ -98,6 +99,7 @@ static const char *TAG_ACTUATOR = "ACTUATOR";
 static const char *TAG_UDP      = "UDP";
 static const char *TAG_WIFI     = "WIFI";
 static const char *TAG_MQTT     = "MQTT";
+static const char *TAG_KEY      = "KEY";
 
 /* UDP socket 句柄 (wifi_init_sta 创建, udp_task 使用) */
 static int s_udp_socket = -1;
@@ -677,9 +679,24 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
 #else
         ESP_LOGI(TAG_MQTT, "已连接到 Broker (明文)");
 #endif
-        /* 连接成功后立即订阅大禹下发指令的 topic */
+        /* 订阅大禹下发指令的 topic */
         esp_mqtt_client_subscribe(s_mqtt_client, MQTT_TOPIC_SUB, 0);
         ESP_LOGI(TAG_MQTT, "已订阅 topic: %s", MQTT_TOPIC_SUB);
+
+        /* 订阅密钥协商 topic (明文, 不加密) */
+        esp_mqtt_client_subscribe(s_mqtt_client, KEY_MQTT_TOPIC, 0);
+        ESP_LOGI(TAG_MQTT, "已订阅密钥协商 topic: %s", KEY_MQTT_TOPIC);
+
+        /* 发布本机 ECDH 公钥, 发起密钥协商 */
+        {
+            uint8_t pubkey[KEY_PUBKEY_MAX_LEN];
+            size_t  pubkey_len = 0;
+            if (key_layer_get_pubkey(pubkey, &pubkey_len)) {
+                esp_mqtt_client_publish(s_mqtt_client, KEY_MQTT_TOPIC,
+                                        (char *)pubkey, pubkey_len, 0, 0);
+                ESP_LOGI(TAG_KEY, "已发布本机 ECDH 公钥 (%d 字节)", pubkey_len);
+            }
+        }
         break;
 
     case MQTT_EVENT_DISCONNECTED:
@@ -688,11 +705,29 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
 
     case MQTT_EVENT_DATA:
     {
+        /* ---- 密钥协商 topic: 明文处理, 不加密 ---- */
+        if (ev->topic_len == strlen(KEY_MQTT_TOPIC) &&
+            memcmp(ev->topic, KEY_MQTT_TOPIC, ev->topic_len) == 0) {
+
+            ESP_LOGI(TAG_KEY, "收到大禹公钥 (%d 字节), 开始协商...", ev->data_len);
+
+            if (key_layer_negotiate((const uint8_t *)ev->data, ev->data_len)) {
+                const key_material_t *keys = key_layer_get_keys();
+                if (keys) {
+                    ESP_LOGI(TAG_KEY, "密钥协商成功! AES+SM4 密钥已派生并存入 NVS");
+                    /* TODO: 发布协商完成确认 */
+                }
+            } else {
+                ESP_LOGW(TAG_KEY, "密钥协商失败, 等待下次尝试");
+            }
+            break;
+        }
+
+        /* ---- 普通数据 topic: 需解密 ---- */
         ESP_LOGI(TAG_MQTT, "收到消息: topic=%.*s, %d 字节",
                  ev->topic_len, ev->topic, ev->data_len);
 
 #if CRYPTO_ENABLE
-        /* ---- 数据层解密: AES-256-GCM ---- */
         /* 解包: [IV(12B)][AUTH_TAG(16B)][CIPHERTEXT(NB)] */
         if (ev->data_len >= AES_IV_LEN + AES_TAG_LEN + 1) {
             const uint8_t *rx_iv      = (const uint8_t *)ev->data;
@@ -713,7 +748,6 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
             }
         }
 #else
-        /* 明文模式: 直接打印 */
         ESP_LOGI(TAG_MQTT, "收到: %.*s", ev->data_len, ev->data);
 #endif
         break;
@@ -865,6 +899,13 @@ void app_main(void)
 
     /* 初始化 WiFi (阻塞等待连接 + 创建 UDP socket) */
     wifi_init_sta();
+
+    /* 初始化密钥层 (ECDH 密钥对生成 + NVS 恢复) */
+    if (key_layer_init()) {
+        ESP_LOGI("SYS", "密钥层初始化完成 (ECDH + HKDF)");
+    } else {
+        ESP_LOGW("SYS", "密钥层初始化失败, 加密功能不可用");
+    }
 
     /* 创建任务 */
     xTaskCreate(sensor_task,    "sensor_task",    SENSOR_TASK_STACK_SIZE,
