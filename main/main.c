@@ -23,28 +23,33 @@
 #define WIFI_SSID           "世界是个巨大草台班子"
 #define WIFI_PASS           "huangqijia"
 #define WIFI_MAX_RETRY      5
+
+/* UDP 调试开关: 0=禁用(比赛), 1=启用(开发调试VOFA+) */
+#define UDP_ENABLE          0
 #define UDP_TARGET_IP       "192.168.242.208"
 #define UDP_TARGET_PORT     1347
 
 /* ======================== MQTT 配置 (拿到大禹信息后填入) ======================== */
-#define MQTT_BROKER_IP      "192.168.xxx.xxx"   /* TODO: 大禹 MQTT Broker IP */
-#define MQTT_BROKER_PORT    1883                 /* TODO: 明文 1883, 加密 8883 */
+#define MQTT_BROKER_IP      "broker.emqx.io"     /* 公共 Broker 用于验证 */
+#define MQTT_BROKER_PORT    1883
 
-/* 传输层加密开关: 0=明文TCP, 1=TLS加密 (拿到证书后置1) */
-#define MQTT_USE_TLS        1
+/* 传输层加密: 公共 Broker 没有证书, 先用明文验证, 拿到大禹证书后切 TLS */
+#define MQTT_USE_TLS        0
 #define MQTT_BROKER_PORT_TLS 8883
 
 #define MQTT_TOPIC_PUB      "esp32/sensor"       /* TODO: 上报传感器数据 topic */
 #define MQTT_TOPIC_SUB      "dayu/cmd"           /* TODO: 订阅指令 topic */
 
-/* 数据层加密开关: 0=明文JSON, 1=AES-256-GCM加密 */
-#define CRYPTO_ENABLE       1
+/* 数据层加密开关: 0=明文JSON, 1=AES-256-GCM加密 (先关掉验证MQTT连通, 通了再开) */
+#define CRYPTO_ENABLE       0
 
-/* MQTT Broker CA 证书 (PEM 格式, 拿到后再填入) */
+/* MQTT Broker CA 证书 (PEM 格式, 拿到后再填入, 仅 TLS 模式使用) */
+#if MQTT_USE_TLS
 static const char s_mqtt_ca_cert[] =
     "-----BEGIN CERTIFICATE-----\n"
     "TODO: 粘贴大禹 Broker 的 CA 证书内容\n"
     "-----END CERTIFICATE-----\n";
+#endif
 
 /* JustFloat 帧尾标记: float 正无穷 (0x00, 0x00, 0x80, 0x7F) */
 #define JUSTFLOAT_TAIL      0x7F800000
@@ -86,8 +91,10 @@ static const char s_mqtt_ca_cert[] =
 #define SENSOR_TASK_PRIORITY      5
 #define ACTUATOR_TASK_STACK_SIZE  2048
 #define ACTUATOR_TASK_PRIORITY    4
+#if UDP_ENABLE
 #define UDP_TASK_STACK_SIZE       4096
 #define UDP_TASK_PRIORITY         3
+#endif
 #define MQTT_TASK_STACK_SIZE      6144
 #define MQTT_TASK_PRIORITY        4
 #define SENSOR_READ_INTERVAL_MS   1000        /* 传感器读取间隔 (ms) */
@@ -96,13 +103,17 @@ static const char *TAG_SR602    = "SR602";
 static const char *TAG_GY30     = "GY30";
 static const char *TAG_SHT31    __attribute__((unused)) = "SHT31";
 static const char *TAG_ACTUATOR = "ACTUATOR";
+#if UDP_ENABLE
 static const char *TAG_UDP      = "UDP";
+#endif
 static const char *TAG_WIFI     = "WIFI";
 static const char *TAG_MQTT     = "MQTT";
 static const char *TAG_KEY      = "KEY";
 
+#if UDP_ENABLE
 /* UDP socket 句柄 (wifi_init_sta 创建, udp_task 使用) */
 static int s_udp_socket = -1;
+#endif
 
 /* MQTT 客户端句柄 */
 static esp_mqtt_client_handle_t s_mqtt_client = NULL;
@@ -586,6 +597,7 @@ static void wifi_init_sta(void)
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 
+#if UDP_ENABLE
     /* 创建 UDP socket */
     s_udp_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s_udp_socket < 0) {
@@ -594,8 +606,10 @@ static void wifi_init_sta(void)
         ESP_LOGI(TAG_UDP, "UDP socket 创建成功 (fd=%d), 目标 %s:%d",
                  s_udp_socket, UDP_TARGET_IP, UDP_TARGET_PORT);
     }
+#endif
 }
 
+#if UDP_ENABLE
 /* ======================== UDP 数据上报任务 ======================== */
 
 /**
@@ -664,6 +678,7 @@ static void udp_task(void *pvParameters)
         vTaskDelay(pdMS_TO_TICKS(SENSOR_READ_INTERVAL_MS));
     }
 }
+#endif /* UDP_ENABLE */
 
 /* ======================== MQTT 事件回调 ======================== */
 
@@ -912,8 +927,10 @@ void app_main(void)
                 NULL, SENSOR_TASK_PRIORITY, NULL);
     xTaskCreate(actuator_task,  "actuator_task",  ACTUATOR_TASK_STACK_SIZE,
                 NULL, ACTUATOR_TASK_PRIORITY, NULL);
+#if UDP_ENABLE
     xTaskCreate(udp_task,       "udp_task",       UDP_TASK_STACK_SIZE,
                 NULL, UDP_TASK_PRIORITY, NULL);
+#endif
     xTaskCreate(mqtt_task,      "mqtt_task",      MQTT_TASK_STACK_SIZE,
                 NULL, MQTT_TASK_PRIORITY, NULL);
 
