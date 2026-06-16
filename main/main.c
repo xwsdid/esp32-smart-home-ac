@@ -21,8 +21,8 @@
 #include "esp_random.h"
 
 /* ======================== WiFi / UDP 配置 ======================== */
-#define WIFI_SSID           "世界是个巨大草台班子"
-#define WIFI_PASS           "huangqijia"
+#define WIFI_SSID           "HUAWEI-1GRK2Z"
+#define WIFI_PASS           "a9123456"
 #define WIFI_MAX_RETRY      5
 
 /* UDP 调试开关: 0=禁用(比赛), 1=启用(开发调试VOFA+) */
@@ -31,7 +31,7 @@
 #define UDP_TARGET_PORT     1347
 
 /* ======================== MQTT 配置 (拿到大禹信息后填入) ======================== */
-#define MQTT_BROKER_IP      "broker.emqx.io"     /* 公共 Broker 用于验证 */
+#define MQTT_BROKER_IP      "192.168.3.7"         /* PC 上的 Mosquitto Broker */
 #define MQTT_BROKER_PORT    1883
 
 /* 传输层加密: 公共 Broker 没有证书, 先用明文验证, 拿到大禹证书后切 TLS */
@@ -48,7 +48,7 @@
 #define PROTO_ENABLE_COAP   0                    /* CoAP 协议(预留) */
 
 /* HTTP 配置 (拿到大禹地址后填入) */
-#define HTTP_TARGET_URL     "http://192.168.xxx.xxx:8080/api/sensor" /* TODO */
+#define HTTP_TARGET_URL     "http://192.168.3.7:8080/api/sensor"
 
 /* 数据层加密开关: 0=明文JSON, 1=AES-256-GCM加密 (先关掉验证MQTT连通, 通了再开) */
 #define CRYPTO_ENABLE       0
