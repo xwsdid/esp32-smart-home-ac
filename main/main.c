@@ -15,6 +15,8 @@
 #include "nvs_flash.h"
 #include "lwip/sockets.h"
 #include "mqtt_client.h"
+#include "crypto_layer.h"
+#include "esp_random.h"
 
 /* ======================== WiFi / UDP 配置 ======================== */
 #define WIFI_SSID           "世界是个巨大草台班子"
@@ -25,9 +27,23 @@
 
 /* ======================== MQTT 配置 (拿到大禹信息后填入) ======================== */
 #define MQTT_BROKER_IP      "192.168.xxx.xxx"   /* TODO: 大禹 MQTT Broker IP */
-#define MQTT_BROKER_PORT    1883                 /* TODO: 端口, 加密用 8883 */
+#define MQTT_BROKER_PORT    1883                 /* TODO: 明文 1883, 加密 8883 */
+
+/* 传输层加密开关: 0=明文TCP, 1=TLS加密 (拿到证书后置1) */
+#define MQTT_USE_TLS        1
+#define MQTT_BROKER_PORT_TLS 8883
+
 #define MQTT_TOPIC_PUB      "esp32/sensor"       /* TODO: 上报传感器数据 topic */
 #define MQTT_TOPIC_SUB      "dayu/cmd"           /* TODO: 订阅指令 topic */
+
+/* 数据层加密开关: 0=明文JSON, 1=AES-256-GCM加密 */
+#define CRYPTO_ENABLE       1
+
+/* MQTT Broker CA 证书 (PEM 格式, 拿到后再填入) */
+static const char s_mqtt_ca_cert[] =
+    "-----BEGIN CERTIFICATE-----\n"
+    "TODO: 粘贴大禹 Broker 的 CA 证书内容\n"
+    "-----END CERTIFICATE-----\n";
 
 /* JustFloat 帧尾标记: float 正无穷 (0x00, 0x00, 0x80, 0x7F) */
 #define JUSTFLOAT_TAIL      0x7F800000
@@ -656,21 +672,52 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
 
     switch ((esp_mqtt_event_id_t)event_id) {
     case MQTT_EVENT_CONNECTED:
-        ESP_LOGI(TAG_MQTT, "已连接到 Broker");
-        /* TODO: 订阅大禹下发的指令 topic */
-        // esp_mqtt_client_subscribe(s_mqtt_client, MQTT_TOPIC_SUB, 0);
+#if MQTT_USE_TLS
+        ESP_LOGI(TAG_MQTT, "已连接到 Broker (TLS 加密)");
+#else
+        ESP_LOGI(TAG_MQTT, "已连接到 Broker (明文)");
+#endif
+        /* 连接成功后立即订阅大禹下发指令的 topic */
+        esp_mqtt_client_subscribe(s_mqtt_client, MQTT_TOPIC_SUB, 0);
+        ESP_LOGI(TAG_MQTT, "已订阅 topic: %s", MQTT_TOPIC_SUB);
         break;
 
     case MQTT_EVENT_DISCONNECTED:
-        ESP_LOGW(TAG_MQTT, "与 Broker 断开连接");
+        ESP_LOGW(TAG_MQTT, "与 Broker 断开连接, 将自动重连");
         break;
 
     case MQTT_EVENT_DATA:
-        ESP_LOGI(TAG_MQTT, "收到消息: topic=%.*s data=%.*s",
-                 ev->topic_len, ev->topic,
-                 ev->data_len, ev->data);
-        /* TODO: 解析大禹下发的指令, 控制 LED 等 */
+    {
+        ESP_LOGI(TAG_MQTT, "收到消息: topic=%.*s, %d 字节",
+                 ev->topic_len, ev->topic, ev->data_len);
+
+#if CRYPTO_ENABLE
+        /* ---- 数据层解密: AES-256-GCM ---- */
+        /* 解包: [IV(12B)][AUTH_TAG(16B)][CIPHERTEXT(NB)] */
+        if (ev->data_len >= AES_IV_LEN + AES_TAG_LEN + 1) {
+            const uint8_t *rx_iv      = (const uint8_t *)ev->data;
+            const uint8_t *rx_tag     = (const uint8_t *)ev->data + AES_IV_LEN;
+            const uint8_t *rx_cipher  = (const uint8_t *)ev->data + AES_IV_LEN + AES_TAG_LEN;
+            size_t rx_cipher_len      = ev->data_len - AES_IV_LEN - AES_TAG_LEN;
+
+            uint8_t rx_plain[256];
+            size_t rx_plain_len = 0;
+
+            if (crypto_aes_decrypt(rx_cipher, rx_cipher_len,
+                                   rx_iv, AES_IV_LEN,
+                                   rx_tag, AES_TAG_LEN,
+                                   rx_plain, &rx_plain_len)) {
+                rx_plain[rx_plain_len] = '\0';
+                ESP_LOGI(TAG_MQTT, "解密后指令: %s", rx_plain);
+                /* TODO: 解析指令 (JSON), 控制 LED / 调整上报频率等 */
+            }
+        }
+#else
+        /* 明文模式: 直接打印 */
+        ESP_LOGI(TAG_MQTT, "收到: %.*s", ev->data_len, ev->data);
+#endif
         break;
+    }
 
     case MQTT_EVENT_ERROR:
         ESP_LOGE(TAG_MQTT, "MQTT 错误");
@@ -686,24 +733,36 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
 /**
  * @brief MQTT 通信任务 (与大禹智能终端对接)
  *
- * 使用 MQTT over TCP 与大禹终端双向通信:
- *   - 发布 (PUB): 传感器数据 → esp32/sensor
- *   - 订阅 (SUB): 接收大禹指令 ← dayu/cmd
+ * 支持两种模式:
+ *   - 明文 TCP:  mqtt://<ip>:1883     (MQTT_USE_TLS=0)
+ *   - 加密 TLS:  mqtts://<ip>:8883    (MQTT_USE_TLS=1)
  *
- * 加密 (TLS) 后面再加, 目前先连通。
+ * 数据流:
+ *   ESP32 --[JSON payload]--> publish("esp32/sensor")  --> 大禹
+ *   ESP32 <--[指令]---------- subscribe("dayu/cmd")    <-- 大禹
  */
 static void mqtt_task(void *pvParameters)
 {
     ESP_LOGI(TAG_MQTT, "MQTT 任务已启动");
 
-    /* TODO: 拿到大禹 Broker 信息后, 修改 MQTT_BROKER_IP/MQTT_BROKER_PORT */
+    /* ---- 1. 构造 Broker URI ---- */
+    char broker_uri[128];
+#if MQTT_USE_TLS
+    snprintf(broker_uri, sizeof(broker_uri), "mqtts://%s:%d",
+             MQTT_BROKER_IP, MQTT_BROKER_PORT_TLS);
+#else
+    snprintf(broker_uri, sizeof(broker_uri), "mqtt://%s:%d",
+             MQTT_BROKER_IP, MQTT_BROKER_PORT);
+#endif
+
+    /* ---- 2. 配置 MQTT 客户端 ---- */
     esp_mqtt_client_config_t mqtt_cfg = {
-        .broker.address.uri = "mqtt://" MQTT_BROKER_IP ":"
-                              "1883",  /* TODO: 字符串化 MQTT_BROKER_PORT */
-        // .broker.address.uri = "mqtt://192.168.242.xxx:1883",  /* 直接写死也行 */
+        .broker.address.uri = broker_uri,
+#if MQTT_USE_TLS
+        /* 传输层加密: 加载 CA 证书验证 Broker */
+        .broker.verification.certificate = s_mqtt_ca_cert,
+#endif
     };
-    /* 注: 上面 URI 拼接是伪代码, 实际需要 snprintf 构造完整 URI,
-       或者直接写死为: "mqtt://<大禹IP>:1883" */
 
     s_mqtt_client = esp_mqtt_client_init(&mqtt_cfg);
     if (s_mqtt_client == NULL) {
@@ -716,8 +775,11 @@ static void mqtt_task(void *pvParameters)
                                    mqtt_event_handler, NULL);
     esp_mqtt_client_start(s_mqtt_client);
 
+    /* ---- 3. 订阅大禹下发的指令 topic ---- */
+    /* 等连接成功后在事件回调里订阅, 这里只是启动 */
+
+    /* ---- 4. 主循环: 定时发布传感器数据 ---- */
     while (1) {
-        /* ---- 读取传感器数据并发布到 MQTT ---- */
         float temperature, humidity, light_lux;
         uint8_t pir;
 
@@ -732,18 +794,54 @@ static void mqtt_task(void *pvParameters)
             continue;
         }
 
-        /* 构造 JSON 消息并发布 */
-        char mqtt_msg[256];
-        int msg_len = snprintf(mqtt_msg, sizeof(mqtt_msg),
-                               "{\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d}",
-                               temperature, humidity, light_lux, pir);
+        /* ---- 构造 JSON payload ---- */
+        char json_buf[256];
+        int json_len = snprintf(json_buf, sizeof(json_buf),
+                                "{\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d}",
+                                temperature, humidity, light_lux, pir);
+
+        int publish_len = 0;
+        uint8_t publish_buf[300];  /* IV(12) + TAG(16) + cipher(<=256) */
+
+#if CRYPTO_ENABLE
+        /* ---- 数据层加密: AES-256-GCM ---- */
+        uint8_t iv[AES_IV_LEN];
+        esp_fill_random(iv, sizeof(iv));  /* 每次加密用随机 nonce */
+
+        uint8_t ciphertext[256];
+        size_t cipher_len = 0;
+        uint8_t auth_tag[AES_TAG_LEN];
+
+        if (crypto_aes_encrypt((uint8_t *)json_buf, json_len,
+                               iv, sizeof(iv),
+                               ciphertext, &cipher_len,
+                               auth_tag, sizeof(auth_tag))) {
+            /* 组包: [IV][AUTH_TAG][CIPHERTEXT] */
+            memcpy(publish_buf,                    iv,         AES_IV_LEN);
+            memcpy(publish_buf + AES_IV_LEN,       auth_tag,   AES_TAG_LEN);
+            memcpy(publish_buf + AES_IV_LEN + AES_TAG_LEN, ciphertext, cipher_len);
+            publish_len = AES_IV_LEN + AES_TAG_LEN + cipher_len;
+        } else {
+            ESP_LOGW(TAG_MQTT, "AES 加密失败, 跳过本次上报");
+            vTaskDelay(pdMS_TO_TICKS(SENSOR_READ_INTERVAL_MS));
+            continue;
+        }
+#else
+        /* 明文模式: 直接发 JSON */
+        memcpy(publish_buf, json_buf, json_len);
+        publish_len = json_len;
+#endif
+
         if (s_mqtt_client != NULL) {
             int ret = esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
-                                              mqtt_msg, msg_len, 1, 0);
+                                              (char *)publish_buf, publish_len,
+                                              1, 0);
             if (ret < 0) {
                 ESP_LOGW(TAG_MQTT, "MQTT 发布失败: %d", ret);
             } else {
-                ESP_LOGI(TAG_MQTT, "MQTT 已发布: %s", mqtt_msg);
+                ESP_LOGI(TAG_MQTT, "MQTT 已发布 [%s%s]: %d 字节",
+                         MQTT_USE_TLS ? "TLS+" : "",
+                         CRYPTO_ENABLE ? "AES" : "明文", publish_len);
             }
         }
 

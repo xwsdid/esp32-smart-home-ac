@@ -1,5 +1,4 @@
 Setting IDF_PATH environment variable: C:\esp\v6.0.1\esp-idf
-Directory 'C:\Users\XWS13\main_project\main_project-fen\build' doesn't seem to be a CMake build directory. Refusing to automatically delete files in this directory. Delete the directory manually to 'clean' it.
 Setting IDF_PATH environment variable: C:\esp\v6.0.1\esp-idf
 Configuration Report                                                           
 +-----------------------------------------------------------------------------+
