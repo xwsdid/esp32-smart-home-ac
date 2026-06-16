@@ -14,6 +14,7 @@
 #include "esp_event.h"
 #include "nvs_flash.h"
 #include "lwip/sockets.h"
+#include "mqtt_client.h"
 
 /* ======================== WiFi / UDP 配置 ======================== */
 #define WIFI_SSID           "世界是个巨大草台班子"
@@ -21,6 +22,12 @@
 #define WIFI_MAX_RETRY      5
 #define UDP_TARGET_IP       "192.168.242.208"
 #define UDP_TARGET_PORT     1347
+
+/* ======================== MQTT 配置 (拿到大禹信息后填入) ======================== */
+#define MQTT_BROKER_IP      "192.168.xxx.xxx"   /* TODO: 大禹 MQTT Broker IP */
+#define MQTT_BROKER_PORT    1883                 /* TODO: 端口, 加密用 8883 */
+#define MQTT_TOPIC_PUB      "esp32/sensor"       /* TODO: 上报传感器数据 topic */
+#define MQTT_TOPIC_SUB      "dayu/cmd"           /* TODO: 订阅指令 topic */
 
 /* JustFloat 帧尾标记: float 正无穷 (0x00, 0x00, 0x80, 0x7F) */
 #define JUSTFLOAT_TAIL      0x7F800000
@@ -64,6 +71,8 @@
 #define ACTUATOR_TASK_PRIORITY    4
 #define UDP_TASK_STACK_SIZE       4096
 #define UDP_TASK_PRIORITY         3
+#define MQTT_TASK_STACK_SIZE      6144
+#define MQTT_TASK_PRIORITY        4
 #define SENSOR_READ_INTERVAL_MS   1000        /* 传感器读取间隔 (ms) */
 
 static const char *TAG_SR602    = "SR602";
@@ -72,9 +81,13 @@ static const char *TAG_SHT31    __attribute__((unused)) = "SHT31";
 static const char *TAG_ACTUATOR = "ACTUATOR";
 static const char *TAG_UDP      = "UDP";
 static const char *TAG_WIFI     = "WIFI";
+static const char *TAG_MQTT     = "MQTT";
 
 /* UDP socket 句柄 (wifi_init_sta 创建, udp_task 使用) */
 static int s_udp_socket = -1;
+
+/* MQTT 客户端句柄 */
+static esp_mqtt_client_handle_t s_mqtt_client = NULL;
 
 /* ======================== 系统统一数据结构 ======================== */
 
@@ -634,6 +647,110 @@ static void udp_task(void *pvParameters)
     }
 }
 
+/* ======================== MQTT 事件回调 ======================== */
+
+static void mqtt_event_handler(void *arg, esp_event_base_t base,
+                               int32_t event_id, void *event_data)
+{
+    esp_mqtt_event_handle_t ev = (esp_mqtt_event_handle_t)event_data;
+
+    switch ((esp_mqtt_event_id_t)event_id) {
+    case MQTT_EVENT_CONNECTED:
+        ESP_LOGI(TAG_MQTT, "已连接到 Broker");
+        /* TODO: 订阅大禹下发的指令 topic */
+        // esp_mqtt_client_subscribe(s_mqtt_client, MQTT_TOPIC_SUB, 0);
+        break;
+
+    case MQTT_EVENT_DISCONNECTED:
+        ESP_LOGW(TAG_MQTT, "与 Broker 断开连接");
+        break;
+
+    case MQTT_EVENT_DATA:
+        ESP_LOGI(TAG_MQTT, "收到消息: topic=%.*s data=%.*s",
+                 ev->topic_len, ev->topic,
+                 ev->data_len, ev->data);
+        /* TODO: 解析大禹下发的指令, 控制 LED 等 */
+        break;
+
+    case MQTT_EVENT_ERROR:
+        ESP_LOGE(TAG_MQTT, "MQTT 错误");
+        break;
+
+    default:
+        break;
+    }
+}
+
+/* ======================== MQTT 任务 ======================== */
+
+/**
+ * @brief MQTT 通信任务 (与大禹智能终端对接)
+ *
+ * 使用 MQTT over TCP 与大禹终端双向通信:
+ *   - 发布 (PUB): 传感器数据 → esp32/sensor
+ *   - 订阅 (SUB): 接收大禹指令 ← dayu/cmd
+ *
+ * 加密 (TLS) 后面再加, 目前先连通。
+ */
+static void mqtt_task(void *pvParameters)
+{
+    ESP_LOGI(TAG_MQTT, "MQTT 任务已启动");
+
+    /* TODO: 拿到大禹 Broker 信息后, 修改 MQTT_BROKER_IP/MQTT_BROKER_PORT */
+    esp_mqtt_client_config_t mqtt_cfg = {
+        .broker.address.uri = "mqtt://" MQTT_BROKER_IP ":"
+                              "1883",  /* TODO: 字符串化 MQTT_BROKER_PORT */
+        // .broker.address.uri = "mqtt://192.168.242.xxx:1883",  /* 直接写死也行 */
+    };
+    /* 注: 上面 URI 拼接是伪代码, 实际需要 snprintf 构造完整 URI,
+       或者直接写死为: "mqtt://<大禹IP>:1883" */
+
+    s_mqtt_client = esp_mqtt_client_init(&mqtt_cfg);
+    if (s_mqtt_client == NULL) {
+        ESP_LOGE(TAG_MQTT, "MQTT 客户端初始化失败");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    esp_mqtt_client_register_event(s_mqtt_client, ESP_EVENT_ANY_ID,
+                                   mqtt_event_handler, NULL);
+    esp_mqtt_client_start(s_mqtt_client);
+
+    while (1) {
+        /* ---- 读取传感器数据并发布到 MQTT ---- */
+        float temperature, humidity, light_lux;
+        uint8_t pir;
+
+        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+            temperature = s_sys_data.temperature;
+            humidity    = s_sys_data.humidity;
+            light_lux   = s_sys_data.light_lux;
+            pir         = s_sys_data.pir_detected;
+            xSemaphoreGive(s_sys_mutex);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
+        /* 构造 JSON 消息并发布 */
+        char mqtt_msg[256];
+        int msg_len = snprintf(mqtt_msg, sizeof(mqtt_msg),
+                               "{\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d}",
+                               temperature, humidity, light_lux, pir);
+        if (s_mqtt_client != NULL) {
+            int ret = esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
+                                              mqtt_msg, msg_len, 1, 0);
+            if (ret < 0) {
+                ESP_LOGW(TAG_MQTT, "MQTT 发布失败: %d", ret);
+            } else {
+                ESP_LOGI(TAG_MQTT, "MQTT 已发布: %s", mqtt_msg);
+            }
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(SENSOR_READ_INTERVAL_MS));
+    }
+}
+
 /* ======================== 主函数 ======================== */
 
 void app_main(void)
@@ -658,6 +775,8 @@ void app_main(void)
                 NULL, ACTUATOR_TASK_PRIORITY, NULL);
     xTaskCreate(udp_task,       "udp_task",       UDP_TASK_STACK_SIZE,
                 NULL, UDP_TASK_PRIORITY, NULL);
+    xTaskCreate(mqtt_task,      "mqtt_task",      MQTT_TASK_STACK_SIZE,
+                NULL, MQTT_TASK_PRIORITY, NULL);
 
     ESP_LOGI("SYS", "系统启动完成! (传感器串口输出: %s, UDP上报: %s:%d)",
              DEBUG_SENSOR_UART ? "开启" : "关闭", UDP_TARGET_IP, UDP_TARGET_PORT);
