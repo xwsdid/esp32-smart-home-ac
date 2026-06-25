@@ -56,8 +56,8 @@ static int   s_broker_port    = 1883;
 /* HTTP 配置 (拿到大禹地址后填入) */
 #define HTTP_TARGET_URL     "http://192.168.3.7:8080/api/sensor"
 
-/* 数据层加密开关: 0=明文JSON, 1=AES-256-GCM加密 (先关掉验证MQTT连通, 通了再开) */
-#define CRYPTO_ENABLE       0
+/* 数据层加密开关: 0=明文JSON, 1=AES-256-GCM加密 */
+#define CRYPTO_ENABLE       1
 
 /* MQTT Broker CA 证书 (PEM 格式, 拿到后再填入, 仅 TLS 模式使用) */
 #if MQTT_USE_TLS
@@ -851,7 +851,30 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
                                    rx_plain, &rx_plain_len)) {
                 rx_plain[rx_plain_len] = '\0';
                 ESP_LOGI(TAG_MQTT, "解密后指令: %s", rx_plain);
-                /* TODO: 解析指令 (JSON), 控制 LED / 调整上报频率等 */
+
+                /* ---- 解析大禹指令 ---- */
+                /* 支持的指令:
+                   {"cmd":"living","val":1}    客厅灯
+                   {"cmd":"bedroom","val":0}   卧室灯
+                   {"cmd":"ac","brand":"格力","temp":24,"power":true} 空调 */
+                if (strstr((char *)rx_plain, "\"val\":1")) {
+                    gpio_set_level(LED_GPIO, LED_ON_LEVEL);
+                    ESP_LOGI(TAG_ACTUATOR, "大禹指令: LED 开");
+                    /* 更新系统数据 */
+                    if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+                        s_sys_data.led_cmd = 1;
+                        s_sys_data.led_on  = 1;
+                        xSemaphoreGive(s_sys_mutex);
+                    }
+                } else if (strstr((char *)rx_plain, "\"val\":0")) {
+                    gpio_set_level(LED_GPIO, 1 - LED_ON_LEVEL);
+                    ESP_LOGI(TAG_ACTUATOR, "大禹指令: LED 关");
+                    if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+                        s_sys_data.led_cmd = 0;
+                        s_sys_data.led_on  = 0;
+                        xSemaphoreGive(s_sys_mutex);
+                    }
+                }
             }
         }
 #else
