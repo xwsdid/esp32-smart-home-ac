@@ -25,9 +25,10 @@
 #define WIFI_PASS           "a9123456"
 #define WIFI_MAX_RETRY      5
 
-/* UDP 开关: 0=禁用, 1=启用 (收大禹数据 + Broker 自动发现) */
-#define UDP_ENABLE          1
+/* UDP 开关: 接收和beacon必须开, 发送可选关闭 */
+#define UDP_ENABLE          1       /* 总开关 (含 beacon 自动发现) */
 #define UDP_RX_PORT         1350    /* 收大禹 UDP 数据 */
+#define UDP_SEND_ENABLE     0       /* 1=每秒发传感器, 0=只收不发 */
 #define UDP_SEND_PORT       1351    /* 发大禹 UDP (→ broker) */
 #define UDP_BEACON_PORT     1346    /* 监听 Broker beacon (自动发现 IP) */
 
@@ -735,6 +736,7 @@ static void udp_task(void *pvParameters)
         }
 
         /* ---- 每秒发送传感器数据给大禹 ---- */
+#if UDP_SEND_ENABLE
         if (xTaskGetTickCount() - last_send_tick >= pdMS_TO_TICKS(1000)) {
             last_send_tick = xTaskGetTickCount();
 
@@ -762,6 +764,7 @@ static void udp_task(void *pvParameters)
             ESP_LOGI(TAG_UDP, "UDP 已发送传感器数据 → %s:%d",
                      s_broker_ip, UDP_SEND_PORT);
         }
+#endif /* UDP_SEND_ENABLE */
 
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -829,10 +832,9 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
         }
 #endif
 
-        /* ---- 接收大禹发来的数据, 打印到串口 ---- */
-        ESP_LOGI(TAG_MQTT, "收到大禹消息 [%.*s]: %.*s",
-                 ev->topic_len, ev->topic,
-                 ev->data_len, ev->data);
+        /* ---- 接收大禹发来的数据 ---- */
+        ESP_LOGI(TAG_MQTT, "收到大禹消息 topic=%.*s, %d 字节",
+                 ev->topic_len, ev->topic, ev->data_len);
 
 #if CRYPTO_ENABLE
         /* 解包: [IV(12B)][AUTH_TAG(16B)][CIPHERTEXT(NB)] */
@@ -850,17 +852,12 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
                                    rx_tag, AES_TAG_LEN,
                                    rx_plain, &rx_plain_len)) {
                 rx_plain[rx_plain_len] = '\0';
-                ESP_LOGI(TAG_MQTT, "解密后指令: %s", rx_plain);
+                ESP_LOGI(TAG_MQTT, "解密成功! 明文: %s", rx_plain);
 
                 /* ---- 解析大禹指令 ---- */
-                /* 支持的指令:
-                   {"cmd":"living","val":1}    客厅灯
-                   {"cmd":"bedroom","val":0}   卧室灯
-                   {"cmd":"ac","brand":"格力","temp":24,"power":true} 空调 */
                 if (strstr((char *)rx_plain, "\"val\":1")) {
                     gpio_set_level(LED_GPIO, LED_ON_LEVEL);
                     ESP_LOGI(TAG_ACTUATOR, "大禹指令: LED 开");
-                    /* 更新系统数据 */
                     if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
                         s_sys_data.led_cmd = 1;
                         s_sys_data.led_on  = 1;
@@ -875,7 +872,12 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
                         xSemaphoreGive(s_sys_mutex);
                     }
                 }
+            } else {
+                ESP_LOGW(TAG_MQTT, "解密失败! 密钥或格式不匹配, 数据长度=%d", ev->data_len);
             }
+        } else {
+            ESP_LOGW(TAG_MQTT, "数据太短无法解密: %d 字节 (需>=%d)",
+                     ev->data_len, AES_IV_LEN + AES_TAG_LEN + 1);
         }
 #else
         ESP_LOGI(TAG_MQTT, "收到: %.*s", ev->data_len, ev->data);
