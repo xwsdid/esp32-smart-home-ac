@@ -176,6 +176,53 @@ HTTP:  ESP32 → POST /api/sensor → HTTP Server → test_dayu.py 收到 ✅
 
 **参考代码：** 项目里的 `test_dayu.py` 就是大禹端的参考实现，包含 MQTT 和 HTTP 两种接收方式、JSON 解析、预留给加密解密的入口。
 
+### 3.4 大禹端加密/解密实现参考
+
+开启 `CRYPTO_ENABLE` 后，ESP32 发的数据不再是明文 JSON，而是加密后的二进制包。
+
+**加密前（明文）：**
+```json
+{"proto":"mqtt","dev":"esp32","temp":27.5,"hum":46.0,"lux":0.0,"pir":0}
+```
+
+**加密后（二进制，MQTT payload / HTTP body）：**
+```
+┌──────────┬───────────┬────────────────────┐
+│ IV(12B)  │ TAG(16B)  │ AES-GCM 密文(NB)    │
+│ 随机数    │ 认证标签   │ = 明文长度           │
+└──────────┴───────────┴────────────────────┘
+共 28 + 明文长度 字节
+```
+
+**大禹端解密伪代码（Python）：**
+```python
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+# 密钥（测试阶段用静态密钥，后面换成 ECDH 动态协商的）
+AES_KEY = bytes([0x00,0x01,0x02,...,0x1F])  # 32 bytes, 见 crypto_layer.h
+
+def decrypt(payload: bytes) -> dict:
+    iv = payload[:12]           # 前 12 字节
+    tag = payload[12:28]        # 接下来 16 字节
+    ciphertext = payload[28:]   # 剩余是密文
+
+    aesgcm = AESGCM(AES_KEY)
+    plaintext = aesgcm.decrypt(iv, ciphertext + tag, None)
+    return json.loads(plaintext)  # 得到 JSON
+```
+
+**ESP32 端密钥定义（[main/crypto_layer.h](main/crypto_layer.h)）：**
+```c
+static const uint8_t CRYPTO_AES_KEY[32] = {
+    0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,
+    0x08,0x09,0x0A,0x0B,0x0C,0x0D,0x0E,0x0F,
+    0x10,0x11,0x12,0x13,0x14,0x15,0x16,0x17,
+    0x18,0x19,0x1A,0x1B,0x1C,0x1D,0x1E,0x1F,
+};
+```
+
+> 注意：测试阶段用这个静态密钥。正式比赛时，ECDH 协商后密钥会动态变化，双方需要同步更新。
+
 ---
 
 ## 四、ESP32 与大禹连接步骤
