@@ -855,7 +855,44 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
                 ESP_LOGI(TAG_MQTT, "解密成功! 明文: %s", rx_plain);
 
                 /* ---- 解析大禹指令 ---- */
-                if (strstr((char *)rx_plain, "\"val\":1")) {
+
+                /* 1. 加密算法切换指令: {"cmd":"crypto","val":"aes"} */
+                if (strstr((char *)rx_plain, "\"cmd\":\"crypto\"")) {
+                    bool switch_to_sm4 = (strstr((char *)rx_plain, "\"val\":\"sm4\"") != NULL);
+                    bool switch_to_aes = (strstr((char *)rx_plain, "\"val\":\"aes\"") != NULL);
+                    if (switch_to_sm4 || switch_to_aes) {
+                        bool new_mode = switch_to_sm4;
+                        crypto_set_mode(new_mode);
+                        ESP_LOGI(TAG_MQTT, "算法已切换为: %s",
+                                 new_mode ? "SM4" : "AES");
+
+                        /* 用新算法加密回复 */
+                        char ack[128];
+                        int ack_len = snprintf(ack, sizeof(ack),
+                                               "{\"type\":\"ack\",\"msg\":\"switched to %s\"}",
+                                               new_mode ? "SM4" : "AES");
+                        uint8_t ack_iv[AES_IV_LEN], ack_ct[256], ack_tag[AES_TAG_LEN];
+                        size_t ack_ct_len = 0;
+                        esp_fill_random(ack_iv, sizeof(ack_iv));
+                        if (crypto_aes_encrypt((uint8_t *)ack, ack_len,
+                                               ack_iv, sizeof(ack_iv),
+                                               ack_ct, &ack_ct_len,
+                                               ack_tag, sizeof(ack_tag))) {
+                            uint8_t ack_pkt[300];
+                            memcpy(ack_pkt, ack_iv, AES_IV_LEN);
+                            memcpy(ack_pkt + AES_IV_LEN, ack_tag, AES_TAG_LEN);
+                            memcpy(ack_pkt + AES_IV_LEN + AES_TAG_LEN,
+                                   ack_ct, ack_ct_len);
+                            esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
+                                                    (char *)ack_pkt,
+                                                    AES_IV_LEN + AES_TAG_LEN + ack_ct_len,
+                                                    1, 0);
+                            ESP_LOGI(TAG_MQTT, "已回复切换确认 [%s]", new_mode ? "SM4" : "AES");
+                        }
+                    }
+                }
+                /* 2. LED 控制指令 */
+                else if (strstr((char *)rx_plain, "\"val\":1")) {
                     gpio_set_level(LED_GPIO, LED_ON_LEVEL);
                     ESP_LOGI(TAG_ACTUATOR, "大禹指令: LED 开");
                     if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
@@ -1014,7 +1051,7 @@ static void mqtt_task(void *pvParameters)
             } else {
                 ESP_LOGI(TAG_MQTT, "MQTT 已发布 [%s%s]: %d 字节",
                          MQTT_USE_TLS ? "TLS+" : "",
-                         CRYPTO_ENABLE ? (CRYPTO_USE_SM4 ? "SM4" : "AES") : "明文", publish_len);
+                         CRYPTO_ENABLE ? (crypto_get_mode() ? "SM4" : "AES") : "明文", publish_len);
             }
         }
 

@@ -17,6 +17,10 @@ static const char *TAG_CRYPTO = "CRYPTO";
 /* PSA 密钥 ID (提前导入, 全局复用, 避免每次加密都 import) */
 static psa_key_id_t s_aes_key_id = 0;
 static bool s_psa_initialized = false;
+static bool g_sm4_mode = CRYPTO_USE_SM4_DEFAULT;  /* 运行时切换 */
+
+void crypto_set_mode(bool use_sm4) { g_sm4_mode = use_sm4; }
+bool crypto_get_mode(void)           { return g_sm4_mode; }
 
 /* ======================== PSA 初始化 ======================== */
 
@@ -60,10 +64,9 @@ bool crypto_aes_encrypt(const uint8_t *plaintext,  size_t  plain_len,
                         uint8_t       *ciphertext, size_t *cipher_len,
                         uint8_t       *tag,         size_t  tag_len)
 {
-#if CRYPTO_USE_SM4
-    return crypto_sm4_encrypt(plaintext, plain_len, iv, iv_len,
-                              ciphertext, cipher_len, tag, tag_len);
-#endif
+    if (g_sm4_mode)
+        return crypto_sm4_encrypt(plaintext, plain_len, iv, iv_len,
+                                  ciphertext, cipher_len, tag, tag_len);
     if (!crypto_psa_init()) return false;
     crypto_aes_ensure_key();
     if (s_aes_key_id == 0) return false;
@@ -92,10 +95,9 @@ bool crypto_aes_decrypt(const uint8_t *ciphertext, size_t  cipher_len,
                         const uint8_t *tag,         size_t  tag_len,
                         uint8_t       *plaintext,  size_t *plain_len)
 {
-#if CRYPTO_USE_SM4
-    return crypto_sm4_decrypt(ciphertext, cipher_len, iv, iv_len,
-                              tag, tag_len, plaintext, plain_len);
-#endif
+    if (g_sm4_mode)
+        return crypto_sm4_decrypt(ciphertext, cipher_len, iv, iv_len,
+                                  tag, tag_len, plaintext, plain_len);
     if (!crypto_psa_init()) return false;
     crypto_aes_ensure_key();
     if (s_aes_key_id == 0) return false;
