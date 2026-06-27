@@ -18,7 +18,7 @@
 #include <stddef.h>
 
 /* ======================== 算法选择 ======================== */
-#define CRYPTO_USE_SM4  0   /* 0=AES-256-GCM, 1=SM4-GCM */
+#define CRYPTO_USE_SM4  1   /* 0=AES-256-GCM, 1=SM4-GCM */
 
 /* ======================== 密钥/IV/Tag 长度 ======================== */
 #define AES_KEY_LEN     32  /* AES-256: 256 bits */
