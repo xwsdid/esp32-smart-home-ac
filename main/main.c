@@ -18,7 +18,6 @@
 #include "esp_http_client.h"
 #include "crypto_layer.h"
 #include "key_layer.h"
-#include "sm4.h"
 #include "esp_random.h"
 
 /* ======================== WiFi / UDP 配置 ======================== */
@@ -1124,112 +1123,6 @@ static void http_task(void *pvParameters)
 
 void app_main(void)
 {
-    /* ---- SM4-GCM 自测 (已验证通过, 注释掉) ---- */
-#if 0
-    {
-        uint8_t test_key[16] = {0x01,0x23,0x45,0x67,0x89,0xAB,0xCD,0xEF,
-                                 0xFE,0xDC,0xBA,0x98,0x76,0x54,0x32,0x10};
-        uint8_t test_iv[12]  = {0xAA,0xAA,0xAA,0xAA,0xAA,0xAA,
-                                 0xAA,0xAA,0xAA,0xAA,0xAA,0xAA};
-        uint8_t test_pt[25];
-        memcpy(test_pt, "{\"test\":\"hello\",\"val\":42}", 25);
-
-        uint8_t our_ct[32], our_tag[16];
-        sm4_gcm_encrypt(test_key, test_pt, 25, test_iv, our_ct, our_tag);
-
-        /* 0. SM4 块密码标准测试向量 (GM/T 0002-2012) */
-        extern void sm4_key_expand(const uint8_t *key, uint32_t *rk);
-        extern void sm4_encrypt_block(const uint32_t *rk, const uint8_t *in, uint8_t *out);
-        {
-            uint8_t sm4_test_key[16] = {0x01,0x23,0x45,0x67,0x89,0xAB,0xCD,0xEF,
-                                         0xFE,0xDC,0xBA,0x98,0x76,0x54,0x32,0x10};
-            uint8_t sm4_test_pt[16]  = {0x01,0x23,0x45,0x67,0x89,0xAB,0xCD,0xEF,
-                                         0xFE,0xDC,0xBA,0x98,0x76,0x54,0x32,0x10};
-            uint8_t expected_ct[16]  = {0x68,0x1e,0xdf,0x34,0xd2,0x06,0x96,0x5e,
-                                         0x86,0xb3,0xe9,0x4f,0x53,0x6e,0x42,0x46};
-            uint32_t rk[32];
-            uint8_t result[16];
-            sm4_key_expand(sm4_test_key, rk);
-            sm4_encrypt_block(rk, sm4_test_pt, result);
-            printf("SM4 Block Test: %s\n",
-                   memcmp(result, expected_ct, 16)==0 ? "PASS" : "FAIL");
-            printf("Expected: "); for(int i=0;i<16;i++)printf("%02X",expected_ct[i]);printf("\n");
-            printf("Got:      "); for(int i=0;i<16;i++)printf("%02X",result[i]);printf("\n");
-        }
-
-        /* Debug: 计算 H, enc_J0, 逐块 GHASH 和 Dayu 对比 */
-        {
-            uint32_t rk[32];
-            sm4_key_expand(test_key, rk);
-            uint8_t zero[16]={0}, H[16], J0[16]={0}, enc_J0[16];
-            memcpy(J0, test_iv, 12); J0[15]=1;
-            sm4_encrypt_block(rk, zero, H);
-            sm4_encrypt_block(rk, J0, enc_J0);
-            printf("\n=== SM4-GCM DEBUG ===\n");
-            printf("H:       "); for(int i=0;i<16;i++) printf("%02X",H[i]); printf("\n");
-            printf("Dayu H:  2677f46b09c122cc975533105bd4a22a\n");
-            printf("enc_J0:  "); for(int i=0;i<16;i++) printf("%02X",enc_J0[i]); printf("\n");
-            printf("Dayu eJ0:44a58c31f4e03350a5cd321cbb2fe714\n");
-            /* 逐块 GHASH */
-            uint8_t Y[16]={0};
-            extern void gf128_mul(uint8_t *X, const uint8_t *Y);
-            for (size_t bi=0; bi<25; bi+=16) {
-                size_t blk=(25-bi<16)?(25-bi):16;
-                uint8_t tmp[16]={0};
-                memcpy(tmp, our_ct+bi, blk);
-                for(int j=0;j<16;j++) Y[j]^=tmp[j];
-                gf128_mul(Y, H);
-                printf("Y[%d]:    ", (int)(bi/16));
-                for(int i=0;i<16;i++) printf("%02X",Y[i]);
-                printf("\n");
-            }
-            /* len block */
-            uint8_t lb[16]={0};
-            uint64_t cb=(uint64_t)25*8;
-            lb[8]=(uint8_t)(cb>>56); lb[9]=(uint8_t)(cb>>48);
-            lb[10]=(uint8_t)(cb>>40); lb[11]=(uint8_t)(cb>>32);
-            lb[12]=(uint8_t)(cb>>24); lb[13]=(uint8_t)(cb>>16);
-            lb[14]=(uint8_t)(cb>>8); lb[15]=(uint8_t)cb;
-            printf("LenBlk:  "); for(int i=0;i<16;i++) printf("%02X",lb[i]); printf("\n");
-            for(int j=0;j<16;j++) Y[j]^=lb[j];
-            gf128_mul(Y, H);
-            printf("GHASH:   "); for(int i=0;i<16;i++) printf("%02X",Y[i]); printf("\n");
-            printf("Dayu GH: fc9c630c9494b713c2cd7c3a3c3e391c\n");
-        }
-
-        printf("\n=== SM4-GCM SELF-TEST ===\n");
-        printf("IV:  "); for(int i=0;i<12;i++) printf("%02X",test_iv[i]);printf("\n");
-        printf("TAG: "); for(int i=0;i<16;i++) printf("%02X",our_tag[i]);printf("\n");
-        printf("CT:  "); for(int i=0;i<25;i++) printf("%02X",our_ct[i]);printf("\n");
-        printf("Dayu TAG: b839ef3d6074844367004e268711de08\n");
-        printf("Match TAG: %s\n",
-               memcmp(our_tag,
-                      (uint8_t[]){0xb8,0x39,0xef,0x3d,0x60,0x74,0x84,0x43,
-                                  0x67,0x00,0x4e,0x26,0x87,0x11,0xde,0x08},
-                      16)==0 ? "YES" : "NO");
-
-        /* 解密大禹的 payload */
-        uint8_t dayu_payload[] = {
-            0xAA,0xAA,0xAA,0xAA,0xAA,0xAA,0xAA,0xAA,0xAA,0xAA,0xAA,0xAA,
-            0xb8,0x39,0xef,0x3d,0x60,0x74,0x84,0x43,0x67,0x00,0x4e,0x26,0x87,0x11,0xde,0x08,
-            0xb5,0x5f,0x16,0x22,0xdf,0xf5,0x8e,0xf7,0x4e,0x85,0x86,0xf3,0xbd,0x00,0xd3,0x5d,
-            0x60,0x3a,0x64,0x59,0x69,0x76,0xa0,0x0c,0x25
-        };
-        uint8_t decrypted[64];
-        bool dec_ok = sm4_gcm_decrypt(test_key,
-                                      dayu_payload + 28, 25,
-                                      test_iv,
-                                      dayu_payload + 12,
-                                      decrypted);
-        printf("Decrypt OK: %s\n", dec_ok ? "YES" : "NO");
-        if (dec_ok) {
-            decrypted[25] = 0;
-            printf("Plain: %s\n", decrypted);
-        }
-        printf("=== END SM4 TEST ===\n\n");
-    }
-#endif
-
     /* 创建互斥锁 */
     s_sys_mutex = xSemaphoreCreateMutex();
 

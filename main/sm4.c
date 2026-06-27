@@ -50,7 +50,7 @@ static uint8_t sm4_sbox(uint8_t a) {
     return SM4_SBOX[a];
 }
 
-void sm4_key_expand(const uint8_t *key, uint32_t *rk) {
+static void sm4_key_expand(const uint8_t *key, uint32_t *rk) {
     uint32_t K[4];
     for (int i = 0; i < 4; i++) {
         K[i] = ((uint32_t)key[4*i] << 24) | ((uint32_t)key[4*i+1] << 16) |
@@ -72,8 +72,8 @@ void sm4_key_expand(const uint8_t *key, uint32_t *rk) {
     }
 }
 
-void sm4_encrypt_block(const uint32_t *rk, const uint8_t *in,
-                       uint8_t *out) {
+static void sm4_encrypt_block(const uint32_t *rk, const uint8_t *in,
+                               uint8_t *out) {
     uint32_t X[36];
     for (int i = 0; i < 4; i++) {
         X[i] = ((uint32_t)in[4*i] << 24) | ((uint32_t)in[4*i+1] << 16) |
@@ -104,7 +104,7 @@ void sm4_encrypt_block(const uint32_t *rk, const uint8_t *in,
 
 /* ======================== GCM (GF(2^128) / GHASH) ======================== */
 
-void gf128_mul(uint8_t *X, const uint8_t *Y) {
+static void gf128_mul(uint8_t *X, const uint8_t *Y) {
     int i, j;
     unsigned char lo, rem;
     unsigned char Z[16];
