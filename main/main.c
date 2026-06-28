@@ -39,7 +39,7 @@ static int   s_broker_port    = 1883;
 #define MQTT_BROKER_PORT    s_broker_port
 
 /* 传输层加密: 公共 Broker 没有证书, 先用明文验证, 拿到大禹证书后切 TLS */
-#define MQTT_USE_TLS        0
+#define MQTT_USE_TLS        1   /* 大禹 TLS 已配置 */
 #define MQTT_BROKER_PORT_TLS 8883
 
 #define MQTT_TOPIC_PUB      "esp32/sensor"       /* TODO: 上报传感器数据 topic */
@@ -60,13 +60,31 @@ static int   s_broker_port    = 1883;
 /* 数据层加密开关: 0=明文JSON, 1=AES-256-GCM加密 */
 #define CRYPTO_ENABLE       1
 
-/* MQTT Broker CA 证书 (PEM 格式, 拿到后再填入, 仅 TLS 模式使用) */
-#if MQTT_USE_TLS
+/* 大禹 Broker CA 证书 */
 static const char s_mqtt_ca_cert[] =
     "-----BEGIN CERTIFICATE-----\n"
-    "TODO: 粘贴大禹 Broker 的 CA 证书内容\n"
+    "MIID6TCCAtGgAwIBAgIUBYWSCdPlmmPfr7XmfOH0eET797MwDQYJKoZIhvcNAQEL\n"
+    "BQAwfDELMAkGA1UEBhMCQ04xDjAMBgNVBAgMBUxvY2FsMQ4wDAYDVQQHDAVMb2Nh\n"
+    "bDEWMBQGA1UECgwNTXkgU21hcnQgSG9tZTEWMBQGA1UECwwNTG9jYWwgTVFUVCBD\n"
+    "QTEdMBsGA1UEAwwUTXlTbWFydEhvbWUgTG9jYWwgQ0EwHhcNMjYwNjI4MDQzMDQ1\n"
+    "WhcNMzYwNjI1MDQzMDQ1WjB8MQswCQYDVQQGEwJDTjEOMAwGA1UECAwFTG9jYWwx\n"
+    "DjAMBgNVBAcMBUxvY2FsMRYwFAYDVQQKDA1NeSBTbWFydCBIb21lMRYwFAYDVQQL\n"
+    "DA1Mb2NhbCBNUVRUIENBMR0wGwYDVQQDDBRNeVNtYXJ0SG9tZSBMb2NhbCBDQTCC\n"
+    "ASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALkrYrYaxMr1VSu3InLBVNxQ\n"
+    "mpdSClL1vWziCiofTrt3iLFx+rXHscBi9FgwQxxOZ4j8paHsPW4bM8cAHnAdajHp\n"
+    "BMNxAwTQ8O3BbOgg0Oabo3LoQW2Nb0Nl36Yz6ZlkkhlTbmedUWks+d/MJ6zw/KaC\n"
+    "El1jSX6Icjqow0F6cIvEd1o4ubIC/1iykKrTQr/q+wb+fjT5FRTIktA9YIO0kvxe\n"
+    "QQZ+cs3Kawo6cb5owoxYyVtDyzZWCu9ZotoogZbdF6RIOwnbJMQY9MvpJ9qIjXjM\n"
+    "puCNrURm+GHcK/C92qWpb3Kvpaj4kMLdnr1DvrMI24uZxG7ie+W9oL8seyLj11UC\n"
+    "AwEAAaNjMGEwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0O\n"
+    "BBYEFHnBXb67+wWRwhw62+4UDPnHKY/sMB8GA1UdIwQYMBaAFHnBXb67+wWRwhw6\n"
+    "2+4UDPnHKY/sMA0GCSqGSIb3DQEBCwUAA4IBAQCPxRRdUn9op87iZ7Qdknj881Lf\n"
+    "KOFpNjRkWkhlliUA3addkdHvzaKIRltIGPT/KR5S/g6jlLcUjyZvhiXXCzpi9+gl\n"
+    "moWjjwUpDWApLy4WOkBs1gzcevZVzJls4fJ/fuiCZT1VeWk4DgzoGE5KnkDmwNwO\n"
+    "d0yTcn6H3VmmmgSDqPm8XihQwpV2pZI1v4xSnWABR0ApG5435abrkRm7J2zDRiy+\n"
+    "PRSvPo3NeG/+lwgfWQbNALacROlq8ykqHX9jdAgXrco3CSXand5nNDM0ExrLEuhz\n"
+    "m2Ar+heto6sMG5FPgmhGm5kyspxxyNLSxCuHOSQDx80i8czfaVZEk4DfqFDv\n"
     "-----END CERTIFICATE-----\n";
-#endif
 
 /* JustFloat 帧尾标记: float 正无穷 (0x00, 0x00, 0x80, 0x7F) */
 #define JUSTFLOAT_TAIL      0x7F800000
