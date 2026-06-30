@@ -96,76 +96,48 @@ bool key_layer_get_pubkey(uint8_t *pubkey, size_t *len)
 /**
  * @brief 从共享密钥 (shared secret) 通过 HKDF 派生 AES/SM4 密钥
  */
-static bool hkdf_derive_keys(const uint8_t *shared_secret, size_t secret_len,
-                             key_material_t *out)
+static bool hkdf_derive_key(const uint8_t *shared_secret, size_t secret_len,
+                             const char *info, uint8_t *out_key, size_t key_len)
 {
-    /* HKDF-Extract: 从 shared_secret + salt 生成 PRK */
-    /* HKDF-Expand: 从 PRK + info_label 派生各种密钥 */
-
+    psa_key_derivation_operation_t op = PSA_KEY_DERIVATION_OPERATION_INIT;
     psa_status_t status;
 
-    /* 1. 设置 HKDF-SHA256 */
-    psa_key_derivation_operation_t op = PSA_KEY_DERIVATION_OPERATION_INIT;
     status = psa_key_derivation_setup(&op, PSA_ALG_HKDF(PSA_ALG_SHA_256));
-    if (status != PSA_SUCCESS) {
-        ESP_LOGE(TAG_KEY, "HKDF setup 失败: %d", (int)status);
-        return false;
-    }
+    if (status != PSA_SUCCESS) { psa_key_derivation_abort(&op); return false; }
 
-    /* 2. 输入共享密钥 (作为 input key material) */
-    status = psa_key_derivation_input_bytes(&op,
-                        PSA_KEY_DERIVATION_INPUT_SECRET,
-                        shared_secret, secret_len);
-    if (status != PSA_SUCCESS) {
-        ESP_LOGE(TAG_KEY, "HKDF input secret 失败: %d", (int)status);
-        return false;
-    }
-
-    /* 3. 输入盐值 */
     status = psa_key_derivation_input_bytes(&op,
                         PSA_KEY_DERIVATION_INPUT_SALT,
                         HKDF_SALT, sizeof(HKDF_SALT));
-    if (status != PSA_SUCCESS) {
-        ESP_LOGE(TAG_KEY, "HKDF input salt 失败: %d", (int)status);
-        return false;
-    }
+    if (status != PSA_SUCCESS) { psa_key_derivation_abort(&op); return false; }
 
-    /* 4. 派生 AES-256 密钥 (info="aes-key") */
+    status = psa_key_derivation_input_bytes(&op,
+                        PSA_KEY_DERIVATION_INPUT_SECRET,
+                        shared_secret, secret_len);
+    if (status != PSA_SUCCESS) { psa_key_derivation_abort(&op); return false; }
+
     status = psa_key_derivation_input_bytes(&op,
                         PSA_KEY_DERIVATION_INPUT_INFO,
-                        (const uint8_t *)"aes-key", 7);
-    if (status != PSA_SUCCESS) {
-        ESP_LOGE(TAG_KEY, "HKDF info 'aes-key' 失败: %d", (int)status);
-        return false;
-    }
+                        (const uint8_t *)info, strlen(info));
+    if (status != PSA_SUCCESS) { psa_key_derivation_abort(&op); return false; }
 
-    status = psa_key_derivation_output_bytes(&op, out->aes_key, 32);
-    if (status != PSA_SUCCESS) {
-        ESP_LOGE(TAG_KEY, "HKDF 派生 AES 密钥失败: %d", (int)status);
-        return false;
-    }
-
-    /* 5. 派生 SM4 密钥 (info="sm4-key") */
-    status = psa_key_derivation_input_bytes(&op,
-                        PSA_KEY_DERIVATION_INPUT_INFO,
-                        (const uint8_t *)"sm4-key", 7);
-    if (status != PSA_SUCCESS) {
-        ESP_LOGE(TAG_KEY, "HKDF info 'sm4-key' 失败: %d", (int)status);
-        return false;
-    }
-
-    status = psa_key_derivation_output_bytes(&op, out->sm4_key, 16);
-    if (status != PSA_SUCCESS) {
-        ESP_LOGE(TAG_KEY, "HKDF 派生 SM4 密钥失败: %d", (int)status);
-        return false;
-    }
-
-    /* IV 每包随机生成 (esp_fill_random), 不从 HKDF 派生 */
-
-    out->valid = true;
+    status = psa_key_derivation_output_bytes(&op, out_key, key_len);
     psa_key_derivation_abort(&op);
+    return (status == PSA_SUCCESS);
+}
 
-    ESP_LOGI(TAG_KEY, "HKDF 派生完成: AES(32B)+SM4(16B)+IV(12B)");
+static bool hkdf_derive_keys(const uint8_t *shared_secret, size_t secret_len,
+                             key_material_t *out)
+{
+    if (!hkdf_derive_key(shared_secret, secret_len, "aes-key", out->aes_key, 32)) {
+        ESP_LOGE(TAG_KEY, "HKDF AES 密钥派生失败");
+        return false;
+    }
+    if (!hkdf_derive_key(shared_secret, secret_len, "sm4-key", out->sm4_key, 16)) {
+        ESP_LOGE(TAG_KEY, "HKDF SM4 密钥派生失败");
+        return false;
+    }
+    out->valid = true;
+    ESP_LOGI(TAG_KEY, "HKDF 派生完成: AES(32B)+SM4(16B)");
     return true;
 }
 

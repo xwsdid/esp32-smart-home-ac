@@ -34,7 +34,7 @@
 
 /* MQTT Broker — beacon 自动发现优先, 下面为 fallback */
 static char  s_broker_ip[32] = "192.168.3.7";
-static int   s_broker_port    = 1883;
+static int   s_broker_port    __attribute__((unused)) = 1883;
 #define MQTT_BROKER_IP      s_broker_ip           /* 指向动态变量 */
 #define MQTT_BROKER_PORT    s_broker_port
 
@@ -729,12 +729,13 @@ static void udp_task(void *pvParameters)
     ESP_LOGI(TAG_UDP, "UDP 监听任务已启动 (RX=%d TX→broker:%d)",
              UDP_RX_PORT, UDP_SEND_PORT);
 
-    /* 发送目标: broker (每次发送前更新 IP, 因为 s_broker_ip 会被 beacon 更新) */
+#if UDP_SEND_ENABLE
+    /* 发送目标: broker (每次发送前更新 IP) */
     struct sockaddr_in send_addr = {0};
     send_addr.sin_family = AF_INET;
     send_addr.sin_port = htons(UDP_SEND_PORT);
-
     TickType_t last_send_tick = 0;
+#endif
 
     while (1) {
         /* ---- 非阻塞接收 ---- */
@@ -856,6 +857,13 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
             }
 
             ESP_LOGI(TAG_KEY, "收到大禹公钥 (%d 字节), 开始协商...", ev->data_len);
+
+            /* 打印双方公钥 hex (复用上面已获取的 our_pubkey) */
+            printf("  ESP32 公钥: ");
+            for(int i=0;i<(int)our_len;i++)printf("%02X",our_pubkey[i]);
+            printf("\n  大禹公钥: ");
+            for(int i=0;i<ev->data_len;i++)printf("%02X",ev->data[i]);
+            printf("\n");
 
             if (key_layer_negotiate((const uint8_t *)ev->data, ev->data_len)) {
                 const key_material_t *keys = key_layer_get_keys();
