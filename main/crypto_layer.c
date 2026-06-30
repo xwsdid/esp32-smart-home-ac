@@ -19,6 +19,31 @@ static bool g_sm4_mode = CRYPTO_USE_SM4_DEFAULT;  /* 运行时切换 */
 void crypto_set_mode(bool use_sm4) { g_sm4_mode = use_sm4; }
 bool crypto_get_mode(void)           { return g_sm4_mode; }
 
+/* 动态密钥 (ECDH 协商后更新) */
+static uint8_t g_dynamic_sm4_key[16] = {
+    0x01,0x23,0x45,0x67,0x89,0xAB,0xCD,0xEF,
+    0xFE,0xDC,0xBA,0x98,0x76,0x54,0x32,0x10,
+};  /* 初始值 = 测试密钥, ECDH 协商后覆盖 */
+
+void crypto_update_aes_key(const uint8_t new_key[32]) {
+    if (s_aes_key_id != 0) {
+        psa_destroy_key(s_aes_key_id);
+        s_aes_key_id = 0;
+    }
+    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_ENCRYPT | PSA_KEY_USAGE_DECRYPT);
+    psa_set_key_algorithm(&attr, PSA_ALG_GCM);
+    psa_set_key_type(&attr, PSA_KEY_TYPE_AES);
+    psa_set_key_bits(&attr, 256);
+    psa_import_key(&attr, new_key, 32, &s_aes_key_id);
+    ESP_LOGI(TAG_CRYPTO, "AES 密钥已更新 (ECHD 动态)");
+}
+
+void crypto_update_sm4_key(const uint8_t new_key[16]) {
+    memcpy(g_dynamic_sm4_key, new_key, 16);
+    ESP_LOGI(TAG_CRYPTO, "SM4 密钥已更新 (ECDH 动态)");
+}
+
 /* ======================== PSA 初始化 ======================== */
 
 static bool crypto_psa_init(void)
@@ -413,7 +438,7 @@ bool crypto_sm4_encrypt(const uint8_t *plaintext,  size_t  plain_len,
                         uint8_t       *ciphertext, size_t *cipher_len,
                         uint8_t       *tag,         size_t  tag_len)
 {
-    sm4_gcm_encrypt(CRYPTO_SM4_KEY, plaintext, plain_len,
+    sm4_gcm_encrypt(g_dynamic_sm4_key, plaintext, plain_len,
                     iv, ciphertext, tag);
     *cipher_len = plain_len;
     return true;
@@ -424,7 +449,7 @@ bool crypto_sm4_decrypt(const uint8_t *ciphertext, size_t  cipher_len,
                         const uint8_t *tag,         size_t  tag_len,
                         uint8_t       *plaintext,  size_t *plain_len)
 {
-    if (sm4_gcm_decrypt(CRYPTO_SM4_KEY, ciphertext, cipher_len,
+    if (sm4_gcm_decrypt(g_dynamic_sm4_key, ciphertext, cipher_len,
                         iv, tag, plaintext)) {
         *plain_len = cipher_len;
         return true;

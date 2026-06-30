@@ -160,16 +160,7 @@ static bool hkdf_derive_keys(const uint8_t *shared_secret, size_t secret_len,
         return false;
     }
 
-    /* 6. 派生初始 IV */
-    status = psa_key_derivation_input_bytes(&op,
-                        PSA_KEY_DERIVATION_INPUT_INFO,
-                        (const uint8_t *)"iv-init", 7);
-    if (status != PSA_SUCCESS) {
-        ESP_LOGE(TAG_KEY, "HKDF info 'iv' 失败: %d", (int)status);
-        return false;
-    }
-    status = psa_key_derivation_output_bytes(&op, out->aes_iv, 12);
-    memcpy(out->sm4_iv, out->aes_iv, 12);  /* 暂时共用 */
+    /* IV 每包随机生成 (esp_fill_random), 不从 HKDF 派生 */
 
     out->valid = true;
     psa_key_derivation_abort(&op);
@@ -222,7 +213,11 @@ bool key_layer_negotiate(const uint8_t *peer_pubkey, size_t peer_pub_len)
         return false;
     }
 
-    /* 4. 持久化到 NVS */
+    /* 4. 更新 crypto 层加密密钥 (后续数据用新密钥) */
+    crypto_update_aes_key(s_keys.aes_key);
+    crypto_update_sm4_key(s_keys.sm4_key);
+
+    /* 5. 持久化到 NVS */
     key_layer_save_nvs();
 
     return true;

@@ -51,8 +51,8 @@ static int   s_broker_port    = 1883;
 #define PROTO_ENABLE_HTTP   0                    /* HTTP 协议 (测试连通时关闭) */
 #define PROTO_ENABLE_COAP   0                    /* CoAP 协议(预留) */
 
-/* 密钥协商开关: 0=关闭(仅测试连通), 1=启用(加密验证) */
-#define KEY_EXCHANGE_ENABLE 0
+/* 密钥协商开关: 0=关闭(测试连通), 1=启用(ECDH+HKDF动态密钥) */
+#define KEY_EXCHANGE_ENABLE 1
 
 /* HTTP 配置 (拿到大禹地址后填入) */
 #define HTTP_TARGET_URL     "http://192.168.3.7:8080/api/sensor"
@@ -808,16 +808,18 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
         ESP_LOGI(TAG_MQTT, "已订阅 topic: %s", MQTT_TOPIC_SUB);
 
 #if KEY_EXCHANGE_ENABLE
-        /* 订阅密钥协商 topic */
-        esp_mqtt_client_subscribe(s_mqtt_client, KEY_MQTT_TOPIC, 0);
-        ESP_LOGI(TAG_MQTT, "已订阅密钥协商 topic: %s", KEY_MQTT_TOPIC);
-
-        /* 发布本机 ECDH 公钥 */
+        /* 订阅 + 发布密钥协商 topic: key/ecdh/pub/{deviceId} */
         {
+            char key_topic[64];
+            snprintf(key_topic, sizeof(key_topic), "%s/%s",
+                     KEY_MQTT_TOPIC_PREFIX, DEVICE_ID);
+            esp_mqtt_client_subscribe(s_mqtt_client, key_topic, 0);
+            ESP_LOGI(TAG_MQTT, "已订阅密钥协商 topic: %s", key_topic);
+
             uint8_t pubkey[KEY_PUBKEY_MAX_LEN];
             size_t  pubkey_len = 0;
             if (key_layer_get_pubkey(pubkey, &pubkey_len)) {
-                esp_mqtt_client_publish(s_mqtt_client, KEY_MQTT_TOPIC,
+                esp_mqtt_client_publish(s_mqtt_client, key_topic,
                                         (char *)pubkey, pubkey_len, 0, 0);
                 ESP_LOGI(TAG_KEY, "已发布本机 ECDH 公钥 (%d 字节)", pubkey_len);
             }
@@ -833,8 +835,25 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
     {
 #if KEY_EXCHANGE_ENABLE
         /* ---- 密钥协商 topic ---- */
-        if (ev->topic_len == strlen(KEY_MQTT_TOPIC) &&
-            memcmp(ev->topic, KEY_MQTT_TOPIC, ev->topic_len) == 0) {
+        /* 检查是否为密钥协商 topic: key/ecdh/pub/{deviceId} */
+        {
+            char key_topic[64];
+            snprintf(key_topic, sizeof(key_topic), "%s/%s",
+                     KEY_MQTT_TOPIC_PREFIX, DEVICE_ID);
+            size_t kt_len = strlen(key_topic);
+        if (ev->topic_len == kt_len &&
+            memcmp(ev->topic, key_topic, kt_len) == 0) {
+
+            /* 过滤自己发出的公钥 (不处理自己的公钥) */
+            uint8_t our_pubkey[KEY_PUBKEY_MAX_LEN];
+            size_t  our_len = 0;
+            if (key_layer_get_pubkey(our_pubkey, &our_len) &&
+                ev->data_len == (int)our_len &&
+                memcmp(ev->data, our_pubkey, our_len) == 0) {
+                /* 自己的公钥, 跳过 */
+                ESP_LOGD(TAG_KEY, "跳过自己的公钥");
+                break;
+            }
 
             ESP_LOGI(TAG_KEY, "收到大禹公钥 (%d 字节), 开始协商...", ev->data_len);
 
@@ -848,6 +867,7 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
             }
             break;
         }
+        } /* end key_topic scope */
 #endif
 
         /* ---- 接收大禹发来的数据 ---- */

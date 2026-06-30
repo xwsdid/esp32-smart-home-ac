@@ -28,7 +28,7 @@
 #define KEY_ECDH_KEY_BITS    256
 #define KEY_PUBKEY_MAX_LEN   65   /* P-256 未压缩公钥: 0x04||x||y */
 
-#define KEY_MQTT_TOPIC       "key/ecdh/pub"     /* 密钥协商 topic (不加)密 */
+#define KEY_MQTT_TOPIC_PREFIX "key/ecdh/pub"   /* topic前缀, ESP32发布到 /{deviceId} */
 
 /* 密钥轮换间隔 (秒) — 0=不自动轮换 */
 #define KEY_ROTATE_INTERVAL_SEC  1800   /* 30 分钟 */

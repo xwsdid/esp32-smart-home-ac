@@ -21,8 +21,12 @@
 #define CRYPTO_USE_SM4_DEFAULT  1   /* 0=AES, 1=SM4 (初始默认) */
 
 /* 运行时切换算法 (大禹前端按钮触发) */
-void crypto_set_mode(bool use_sm4);      /* true=SM4, false=AES */
-bool crypto_get_mode(void);              /* true=当前SM4, false=当前AES */
+void crypto_set_mode(bool use_sm4);
+bool crypto_get_mode(void);
+
+/* 运行时更新密钥 (ECDH 协商后调用) */
+void crypto_update_aes_key(const uint8_t new_key[32]);
+void crypto_update_sm4_key(const uint8_t new_key[16]);
 
 /* ======================== 密钥/IV/Tag 长度 ======================== */
 #define AES_KEY_LEN     32  /* AES-256: 256 bits */
