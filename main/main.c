@@ -13,27 +13,19 @@
 #include "esp_netif.h"
 #include "esp_event.h"
 #include "nvs_flash.h"
-#include "lwip/sockets.h"
 #include "mqtt_client.h"
 #include "esp_http_client.h"
 #include "crypto_layer.h"
 #include "key_layer.h"
 #include "esp_random.h"
 
-/* ======================== WiFi / UDP 配置 ======================== */
+/* ======================== WiFi 配置 ======================== */
 #define WIFI_SSID           "HUAWEI-1GRK2Z"
 #define WIFI_PASS           "a9123456"
 #define WIFI_MAX_RETRY      5
 
-/* UDP 开关: 接收和beacon必须开, 发送可选关闭 */
-#define UDP_ENABLE          1       /* 总开关 (含 beacon 自动发现) */
-#define UDP_RX_PORT         1350    /* 收大禹 UDP 数据 */
-#define UDP_SEND_ENABLE     0       /* 1=每秒发传感器, 0=只收不发 */
-#define UDP_SEND_PORT       1351    /* 发大禹 UDP (→ broker) */
-#define UDP_BEACON_PORT     1346    /* 监听 Broker beacon (自动发现 IP) */
-
 /* MQTT Broker — beacon 自动发现优先, 下面为 fallback */
-static char  s_broker_ip[32] = "192.168.3.7";
+static char  s_broker_ip[32] = "192.168.3.5";   /* 大禹 Broker IP */
 static int   s_broker_port    __attribute__((unused)) = 1883;
 #define MQTT_BROKER_IP      s_broker_ip           /* 指向动态变量 */
 #define MQTT_BROKER_PORT    s_broker_port
@@ -86,9 +78,6 @@ static const char s_mqtt_ca_cert[] =
     "m2Ar+heto6sMG5FPgmhGm5kyspxxyNLSxCuHOSQDx80i8czfaVZEk4DfqFDv\n"
     "-----END CERTIFICATE-----\n";
 
-/* JustFloat 帧尾标记: float 正无穷 (0x00, 0x00, 0x80, 0x7F) */
-#define JUSTFLOAT_TAIL      0x7F800000
-
 /* ======================== 调试控制位 ======================== */
 #define DEBUG_SENSOR_UART   1    /* 传感器串口输出 (1=开启, 0=关闭) */
 #define SHT31_DEBUG_LOG     0    /* SHT31 解析调试日志 (1=开启, 0=关闭) */
@@ -126,10 +115,6 @@ static const char s_mqtt_ca_cert[] =
 #define SENSOR_TASK_PRIORITY      5
 #define ACTUATOR_TASK_STACK_SIZE  2048
 #define ACTUATOR_TASK_PRIORITY    4
-#if UDP_ENABLE
-#define UDP_TASK_STACK_SIZE       4096
-#define UDP_TASK_PRIORITY         3
-#endif
 #define MQTT_TASK_STACK_SIZE      6144
 #define MQTT_TASK_PRIORITY        4
 #if PROTO_ENABLE_HTTP
@@ -142,9 +127,6 @@ static const char *TAG_SR602    = "SR602";
 static const char *TAG_GY30     = "GY30";
 static const char *TAG_SHT31    __attribute__((unused)) = "SHT31";
 static const char *TAG_ACTUATOR = "ACTUATOR";
-#if UDP_ENABLE
-static const char *TAG_UDP      = "UDP";
-#endif
 static const char *TAG_WIFI     = "WIFI";
 static const char *TAG_MQTT     = "MQTT";
 #if PROTO_ENABLE_HTTP
@@ -152,10 +134,6 @@ static const char *TAG_HTTP     = "HTTP";
 #endif
 static const char *TAG_KEY      = "KEY";
 
-#if UDP_ENABLE
-/* UDP socket 句柄 (wifi_init_sta 创建, udp_task 使用) */
-static int s_udp_socket = -1;
-#endif
 
 /* MQTT 客户端句柄 */
 static esp_mqtt_client_handle_t s_mqtt_client = NULL;
@@ -163,28 +141,26 @@ static esp_mqtt_client_handle_t s_mqtt_client = NULL;
 /* ======================== 系统统一数据结构 ======================== */
 
 /**
- * @brief 系统传感器/执行器数据 (所有任务共享)
- *
- * - sensor_task 写入
- * - actuator_task / mqtt_task 读取
- * - 通过 s_sys_mutex 互斥保护
+ * @brief LED 控制锁 (大禹远程控制时锁定, 禁止本地自动逻辑覆盖)
  */
 typedef struct {
-    /* SR602 PIR 人体红外 */
+    char     owner[16];       /* 锁持有者: "dayu" 或 "" (无锁) */
+    int      priority;        /* 优先级, 越高越优先 */
+    uint32_t lock_until_ms;   /* 锁过期时间 (FreeRTOS tick, ms) */
+    int      last_seq;        /* 最后一次指令序号 */
+} led_lock_t;
+
+/**
+ * @brief 系统传感器/执行器数据 (所有任务共享)
+ */
+typedef struct {
     uint8_t  pir_detected;       /* 1=检测到人, 0=无人 */
-
-    /* GY-30 BH1750 光照 */
     float    light_lux;          /* 光照度 (lux) */
-
-    /* SHT31 温湿度 */
     float    temperature;        /* 温度 (°C) */
     float    humidity;           /* 湿度 (%RH) */
-
-    /* LED / 执行器状态 */
     uint8_t  led_cmd;            /* LED 控制指令: 1=应点亮, 0=应熄灭 */
     uint8_t  led_on;             /* LED 实际状态: 1=亮, 0=灭 */
-
-    /* 时间戳 */
+    led_lock_t led_lock;         /* 控制锁 */
     uint32_t timestamp;          /* 最近一次更新时间 (tick) */
 } system_data_t;
 
@@ -496,7 +472,24 @@ static void actuator_task(void *pvParameters)
             continue;
         }
 
-        /* 判断: 有人 且 照度 < 阈值 → 点亮LED */
+        /* 检查控制锁: 大禹锁有效时, 本地不覆盖 */
+        bool locked = false;
+        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+            if (s_sys_data.led_lock.owner[0] != '\0') {
+                int32_t remaining = (int32_t)(s_sys_data.led_lock.lock_until_ms
+                    - xTaskGetTickCount());
+                if (remaining > 0 && s_sys_data.led_lock.priority >= 10) {
+                    locked = true;
+                }
+            }
+            xSemaphoreGive(s_sys_mutex);
+        }
+
+        /* 判断: 有人 且 照度 < 阈值 → 点亮LED (控锁跳过) */
+        if (locked) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            continue;
+        }
         bool should_on = (pir == 1) && (lux < LIGHT_THRESHOLD_LUX);
 
         if (should_on != led_on) {
@@ -639,156 +632,7 @@ static void wifi_init_sta(void)
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 
-#if UDP_ENABLE
-    /* 创建 UDP 监听 socket (接收大禹广播) */
-    s_udp_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s_udp_socket < 0) {
-        ESP_LOGE(TAG_UDP, "UDP socket 创建失败: errno=%d", errno);
-    } else {
-        /* 绑定端口, 监听广播 */
-        struct sockaddr_in bind_addr = {0};
-        bind_addr.sin_family = AF_INET;
-        bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
-        bind_addr.sin_port = htons(UDP_RX_PORT);
-        if (bind(s_udp_socket, (struct sockaddr *)&bind_addr,
-                 sizeof(bind_addr)) == 0) {
-            ESP_LOGI(TAG_UDP, "UDP 监听端口 %d 成功 (fd=%d)",
-                     UDP_RX_PORT, s_udp_socket);
-        } else {
-            ESP_LOGE(TAG_UDP, "UDP 绑定端口 %d 失败: errno=%d",
-                     UDP_RX_PORT, errno);
-        }
-    }
-#endif
 }
-
-#if UDP_ENABLE
-/* ======================== Broker 自动发现 (beacon) ======================== */
-
-/**
- * @brief 监听 UDP beacon, 自动获取 Broker IP 和端口
- *
- * 大禹的 broker.js 每 5 秒在 1346 端口广播:
- *   {"type":"beacon","broker_ip":"192.168.3.7","mqtt_port":1883,...}
- *
- * 本函数阻塞等待 beacon, 最长等 15 秒, 超时用 fallback IP
- */
-static void beacon_discover(void)
-{
-    int beacon_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (beacon_sock < 0) return;
-
-    struct sockaddr_in bind_addr = {0};
-    bind_addr.sin_family = AF_INET;
-    bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    bind_addr.sin_port = htons(UDP_BEACON_PORT);
-    bind(beacon_sock, (struct sockaddr *)&bind_addr, sizeof(bind_addr));
-
-    ESP_LOGI("SYS", "等待 Broker beacon (端口 %d)...", UDP_BEACON_PORT);
-
-    uint8_t buf[256];
-    int max_wait = 150;  /* 15 秒 */
-    while (max_wait-- > 0) {
-        int len = recvfrom(beacon_sock, buf, sizeof(buf) - 1,
-                           MSG_DONTWAIT, NULL, NULL);
-        if (len > 0) {
-            buf[len] = '\0';
-            /* 简单解析 JSON: 找 "broker_ip" 字段 */
-            char *ip_start = strstr((char *)buf, "\"broker_ip\":\"");
-            if (ip_start) {
-                ip_start += 13;  /* 跳过 "broker_ip":" */
-                char *ip_end = strchr(ip_start, '"');
-                if (ip_end) {
-                    size_t ip_len = ip_end - ip_start;
-                    if (ip_len < sizeof(s_broker_ip)) {
-                        memcpy(s_broker_ip, ip_start, ip_len);
-                        s_broker_ip[ip_len] = '\0';
-                        ESP_LOGI("SYS", "Beacon 发现 Broker: %s", s_broker_ip);
-                        break;
-                    }
-                }
-            }
-        }
-        vTaskDelay(pdMS_TO_TICKS(100));
-    }
-    close(beacon_sock);
-}
-
-/* ======================== UDP 数据接收任务 ======================== */
-
-/**
- * @brief UDP 数据上报任务 (JustFloat 协议)
- *
- * 每秒从 s_sys_data 读取传感器数据并打包为 JustFloat 格式发送:
- *   [温度(float)][湿度(float)][光照(float)][PIR(float)][帧尾 0x7F800000]
- *
- * 目标: PC (192.168.242.208:1347), 协议: UDP
- */
-static void udp_task(void *pvParameters)
-{
-    ESP_LOGI(TAG_UDP, "UDP 监听任务已启动 (RX=%d TX→broker:%d)",
-             UDP_RX_PORT, UDP_SEND_PORT);
-
-#if UDP_SEND_ENABLE
-    /* 发送目标: broker (每次发送前更新 IP) */
-    struct sockaddr_in send_addr = {0};
-    send_addr.sin_family = AF_INET;
-    send_addr.sin_port = htons(UDP_SEND_PORT);
-    TickType_t last_send_tick = 0;
-#endif
-
-    while (1) {
-        /* ---- 非阻塞接收 ---- */
-        uint8_t rx_buf[256];
-        struct sockaddr_in from_addr = {0};
-        socklen_t from_len = sizeof(from_addr);
-
-        int rx_len = recvfrom(s_udp_socket, rx_buf, sizeof(rx_buf) - 1,
-                              MSG_DONTWAIT,
-                              (struct sockaddr *)&from_addr, &from_len);
-        if (rx_len > 0) {
-            rx_buf[rx_len] = '\0';
-            char sender_ip[32];
-            inet_ntop(AF_INET, &from_addr.sin_addr, sender_ip, sizeof(sender_ip));
-            ESP_LOGI(TAG_UDP, "收到大禹 UDP (%s:%d): %s",
-                     sender_ip, ntohs(from_addr.sin_port), rx_buf);
-        }
-
-        /* ---- 每秒发送传感器数据给大禹 ---- */
-#if UDP_SEND_ENABLE
-        if (xTaskGetTickCount() - last_send_tick >= pdMS_TO_TICKS(1000)) {
-            last_send_tick = xTaskGetTickCount();
-
-            /* 从共享数据读取 */
-            float temp = 0, hum = 0, lux = 0;
-            uint8_t pir = 0;
-            if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-                temp = s_sys_data.temperature;
-                hum  = s_sys_data.humidity;
-                lux  = s_sys_data.light_lux;
-                pir  = s_sys_data.pir_detected;
-                xSemaphoreGive(s_sys_mutex);
-            }
-
-            char send_buf[256];
-            int send_len = snprintf(send_buf, sizeof(send_buf),
-                                    "{\"type\":\"sensor\",\"dev\":\"esp32\","
-                                    "\"temperature\":%.1f,\"humidity\":%.1f,"
-                                    "\"light\":%.1f,\"pir\":%d}",
-                                    temp, hum, lux, pir);
-            /* 每次用最新 IP (beacon 可能刚更新 s_broker_ip) */
-            inet_aton(s_broker_ip, &send_addr.sin_addr);
-            sendto(s_udp_socket, send_buf, send_len, 0,
-                   (struct sockaddr *)&send_addr, sizeof(send_addr));
-            ESP_LOGI(TAG_UDP, "UDP 已发送传感器数据 → %s:%d",
-                     s_broker_ip, UDP_SEND_PORT);
-        }
-#endif /* UDP_SEND_ENABLE */
-
-        vTaskDelay(pdMS_TO_TICKS(100));
-    }
-}
-#endif /* UDP_ENABLE */
 
 /* ======================== MQTT 事件回调 ======================== */
 
@@ -937,22 +781,65 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
                         }
                     }
                 }
-                /* 2. LED 控制指令 */
-                else if (strstr((char *)rx_plain, "\"val\":1")) {
-                    gpio_set_level(LED_GPIO, LED_ON_LEVEL);
-                    ESP_LOGI(TAG_ACTUATOR, "大禹指令: LED 开");
-                    if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-                        s_sys_data.led_cmd = 1;
-                        s_sys_data.led_on  = 1;
-                        xSemaphoreGive(s_sys_mutex);
+                /* 2. LED 控制指令 (带控制锁) */
+                else if (strstr((char *)rx_plain, "\"cmd\":\"led\"")) {
+                    int val = -1, priority = 10, lock_ms = 5000, seq = 0;
+                    /* 简单解析: 从 JSON 里提取字段 (不用完整 JSON parser) */
+                    {
+                        char *p = (char *)rx_plain;
+                        char *vp = strstr(p, "\"val\":");
+                        if (vp) val = atoi(vp + 6);
+                        char *pp = strstr(p, "\"priority\":");
+                        if (pp) priority = atoi(pp + 11);
+                        char *lp = strstr(p, "\"lockMs\":");
+                        if (lp) lock_ms = atoi(lp + 9);
+                        char *sp = strstr(p, "\"seq\":");
+                        if (sp) seq = atoi(sp + 6);
                     }
-                } else if (strstr((char *)rx_plain, "\"val\":0")) {
-                    gpio_set_level(LED_GPIO, 1 - LED_ON_LEVEL);
-                    ESP_LOGI(TAG_ACTUATOR, "大禹指令: LED 关");
-                    if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-                        s_sys_data.led_cmd = 0;
-                        s_sys_data.led_on  = 0;
-                        xSemaphoreGive(s_sys_mutex);
+
+                    if (val == 0 || val == 1) {
+                        /* 设置 LED */
+                        gpio_set_level(LED_GPIO, val ? LED_ON_LEVEL : (1 - LED_ON_LEVEL));
+                        ESP_LOGI(TAG_ACTUATOR, "大禹 LED 指令: %s (priority=%d, lock=%dms)",
+                                 val ? "开" : "关", priority, lock_ms);
+
+                        /* 更新系统数据 + 控制锁 */
+                        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+                            s_sys_data.led_cmd = (uint8_t)val;
+                            s_sys_data.led_on  = (uint8_t)val;
+                            /* 设置控制锁 */
+                            strncpy(s_sys_data.led_lock.owner, "dayu", 15);
+                            s_sys_data.led_lock.priority = priority;
+                            s_sys_data.led_lock.lock_until_ms =
+                                xTaskGetTickCount() + pdMS_TO_TICKS((uint32_t)lock_ms);
+                            s_sys_data.led_lock.last_seq = seq;
+                            xSemaphoreGive(s_sys_mutex);
+                        }
+
+                        /* 发送 ACK */
+                        char ack[256];
+                        int ack_len = snprintf(ack, sizeof(ack),
+                            "{\"type\":\"ack\",\"cmd\":\"led\",\"val\":%d,"
+                            "\"ok\":true,\"source\":\"esp32\","
+                            "\"appliedSource\":\"dayu\",\"priority\":%d,"
+                            "\"lockMs\":%d,\"seq\":%d}",
+                            val, priority, lock_ms, seq);
+                        uint8_t ack_iv[AES_IV_LEN], ack_ct[300], ack_tag[AES_TAG_LEN];
+                        size_t ack_ct_len = 0;
+                        esp_fill_random(ack_iv, sizeof(ack_iv));
+                        if (crypto_aes_encrypt((uint8_t *)ack, ack_len,
+                                               ack_iv, sizeof(ack_iv),
+                                               ack_ct, &ack_ct_len,
+                                               ack_tag, sizeof(ack_tag))) {
+                            uint8_t ack_pkt[400];
+                            memcpy(ack_pkt, ack_iv, AES_IV_LEN);
+                            memcpy(ack_pkt + AES_IV_LEN, ack_tag, AES_TAG_LEN);
+                            memcpy(ack_pkt + AES_IV_LEN + AES_TAG_LEN,
+                                   ack_ct, ack_ct_len);
+                            esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
+                                (char *)ack_pkt, AES_IV_LEN + AES_TAG_LEN + ack_ct_len, 1, 0);
+                            ESP_LOGI(TAG_MQTT, "LED ACK 已发送: ok=true seq=%d", seq);
+                        }
                     }
                 }
             } else {
@@ -994,11 +881,6 @@ static void mqtt_task(void *pvParameters)
 {
     ESP_LOGI(TAG_MQTT, "MQTT 任务已启动");
 
-    /* ---- 0. 自动发现 Broker (UDP beacon 1346) ---- */
-#if UDP_ENABLE
-    beacon_discover();
-#endif
-
     /* ---- 1. 构造 Broker URI ---- */
     char broker_uri[128];
 #if MQTT_USE_TLS
@@ -1032,8 +914,28 @@ static void mqtt_task(void *pvParameters)
     /* ---- 3. 订阅大禹下发的指令 topic ---- */
     /* 等连接成功后在事件回调里订阅, 这里只是启动 */
 
-    /* ---- 4. 主循环: 定时发布传感器数据 ---- */
+    /* ---- 4. 主循环: 定时发布传感器数据 + 密钥轮换 ---- */
+    TickType_t last_rotate_tick = xTaskGetTickCount();
     while (1) {
+#if KEY_EXCHANGE_ENABLE
+        /* 定时密钥轮换 (每30分钟重新ECDH协商) */
+        if (xTaskGetTickCount() - last_rotate_tick >=
+            pdMS_TO_TICKS(KEY_ROTATE_INTERVAL_SEC * 1000)) {
+            ESP_LOGI(TAG_KEY, "密钥轮换: 开始重新协商...");
+            uint8_t new_pubkey[KEY_PUBKEY_MAX_LEN];
+            size_t  new_len = 0;
+            if (key_layer_rotate(new_pubkey, &new_len)) {
+                char key_topic[64];
+                snprintf(key_topic, sizeof(key_topic), "%s/%s",
+                         KEY_MQTT_TOPIC_PREFIX, DEVICE_ID);
+                esp_mqtt_client_publish(s_mqtt_client, key_topic,
+                                        (char *)new_pubkey, new_len, 0, 0);
+                ESP_LOGI(TAG_KEY, "密钥轮换: 新公钥已发布 (%d 字节)", new_len);
+            }
+            last_rotate_tick = xTaskGetTickCount();
+        }
+#endif
+
         float temperature, humidity, light_lux;
         uint8_t pir;
 
@@ -1048,13 +950,41 @@ static void mqtt_task(void *pvParameters)
             continue;
         }
 
-        /* ---- 构造 JSON payload (协议标识 + 设备ID + 传感器数据) ---- */
-        char json_buf[256];
-        int json_len = snprintf(json_buf, sizeof(json_buf),
-                                "{\"proto\":\"mqtt\",\"dev\":\"%s\","
-                                "\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d}",
-                                DEVICE_ID,
-                                temperature, humidity, light_lux, pir);
+        /* ---- 构造 JSON payload (传感器 + LED + 锁状态) ---- */
+        uint8_t led_state = 0;
+        int lock_ttl_ms = 0;
+        char lock_owner[16] = "";
+        int lock_priority = 0;
+        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+            led_state = s_sys_data.led_on;
+            if (s_sys_data.led_lock.owner[0] != '\0') {
+                int32_t remaining = (int32_t)(s_sys_data.led_lock.lock_until_ms
+                    - xTaskGetTickCount());
+                lock_ttl_ms = (remaining > 0) ? (int)(remaining * portTICK_PERIOD_MS) : 0;
+                if (lock_ttl_ms > 0) {
+                    strncpy(lock_owner, s_sys_data.led_lock.owner, 15);
+                    lock_priority = s_sys_data.led_lock.priority;
+                }
+            }
+            xSemaphoreGive(s_sys_mutex);
+        }
+
+        char json_buf[384];
+        int json_len;
+        if (lock_ttl_ms > 0) {
+            json_len = snprintf(json_buf, sizeof(json_buf),
+                "{\"proto\":\"mqtt\",\"dev\":\"%s\","
+                "\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d,"
+                "\"led\":%d,"
+                "\"ledLock\":{\"owner\":\"%s\",\"priority\":%d,\"ttlMs\":%d}}",
+                DEVICE_ID, temperature, humidity, light_lux, pir,
+                led_state, lock_owner, lock_priority, lock_ttl_ms);
+        } else {
+            json_len = snprintf(json_buf, sizeof(json_buf),
+                "{\"proto\":\"mqtt\",\"dev\":\"%s\","
+                "\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d,\"led\":%d}",
+                DEVICE_ID, temperature, humidity, light_lux, pir, led_state);
+        }
 
         int publish_len = 0;
         uint8_t publish_buf[300];  /* IV(12) + TAG(16) + cipher(<=256) */
@@ -1207,7 +1137,7 @@ static void http_task(void *pvParameters)
 void app_main(void)
 {
     /* 创建互斥锁 */
-    s_sys_mutex = xSemaphoreCreateMutex();
+    s_sys_mutex = xSemaphoreCreateMutex();//数据读取—写入互斥锁
 
     /* 初始化硬件外设 */
     pir_gpio_init();
@@ -1233,10 +1163,6 @@ void app_main(void)
                 NULL, SENSOR_TASK_PRIORITY, NULL);
     xTaskCreate(actuator_task,  "actuator_task",  ACTUATOR_TASK_STACK_SIZE,
                 NULL, ACTUATOR_TASK_PRIORITY, NULL);
-#if UDP_ENABLE
-    xTaskCreate(udp_task,       "udp_task",       UDP_TASK_STACK_SIZE,
-                NULL, UDP_TASK_PRIORITY, NULL);
-#endif
     xTaskCreate(mqtt_task,      "mqtt_task",      MQTT_TASK_STACK_SIZE,
                 NULL, MQTT_TASK_PRIORITY, NULL);
 #if PROTO_ENABLE_HTTP
