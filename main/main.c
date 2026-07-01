@@ -185,8 +185,7 @@ static void dbg_uart_init(void)
     };
     uart_param_config(DBG_UART_PORT, &uart_config);
     uart_driver_install(DBG_UART_PORT, 256, 0, 0, NULL, 0);
-    ESP_LOGI("SYS", "调试串口 UART%d 初始化完成 (波特率=%d)",
-             DBG_UART_PORT, DBG_UART_BAUD_RATE);
+    ESP_LOGI("SYS", "UART%d OK", DBG_UART_PORT);
 }
 
 static void dbg_uart_printf(const char *fmt, ...)
@@ -243,8 +242,7 @@ static void gy30_i2c_init(void)
     };
     ESP_ERROR_CHECK(i2c_master_bus_add_device(s_i2c_bus, &dev_cfg, &s_gy30_dev));
 
-    ESP_LOGI(TAG_GY30, "I2C 初始化完成 (SDA=GPIO%d, SCL=GPIO%d, 地址=0x%02X)",
-             GY30_I2C_SDA_PIN, GY30_I2C_SCL_PIN, GY30_SENSOR_ADDR);
+    ESP_LOGI(TAG_GY30, "GY30 OK SDA=%d SCL=%d", GY30_I2C_SDA_PIN, GY30_I2C_SCL_PIN);
 }
 
 static float gy30_read_lux(void)
@@ -454,8 +452,7 @@ static void led_gpio_init(void)
  */
 static void actuator_task(void *pvParameters)
 {
-    ESP_LOGI(TAG_ACTUATOR, "执行器控制任务已启动 (GPIO=%d, 阈值=%.0f lux)",
-             LED_GPIO, LIGHT_THRESHOLD_LUX);
+    ESP_LOGI(TAG_ACTUATOR, "执行器启动 GPIO=%d", LED_GPIO);
 
     bool led_on = false;
 
@@ -521,12 +518,8 @@ static void actuator_task(void *pvParameters)
  */
 static void sensor_task(void *pvParameters)
 {
-    ESP_LOGI(TAG_SR602, "传感器采集任务已启动");
-    ESP_LOGI(TAG_SR602, "  PIR  = GPIO%d", PIR_SENSOR_GPIO);
-    ESP_LOGI(TAG_GY30,  "  GY30 = SDA:%d SCL:%d", GY30_I2C_SDA_PIN, GY30_I2C_SCL_PIN);
-#if SHT31_DEBUG_LOG
-    ESP_LOGI(TAG_SHT31, "  SHT31= UART%d RX:%d TX:%d", SHT31_UART_PORT, SHT31_UART_RX_PIN, SHT31_UART_TX_PIN);
-#endif
+    ESP_LOGI(TAG_SR602, "传感器启动 PIR=GPIO%d GY30=SDA%d/SCL%d SHT31=UART%d",
+             PIR_SENSOR_GPIO, GY30_I2C_SDA_PIN, GY30_I2C_SCL_PIN, SHT31_UART_PORT);
 
     while (1) {
         /* ---- 1. 读取 SR602 PIR 状态 ---- */
@@ -1132,46 +1125,67 @@ static void http_task(void *pvParameters)
 }
 #endif /* PROTO_ENABLE_HTTP */
 
+/* ======================== 系统初始化汇总 ======================== */
+
+/**
+ * @brief 一次性初始化所有硬件并打印简洁汇总, 替代分散的 ESP_LOGI
+ */
+static void system_init(void)
+{
+    /* ---- 硬件外设 ---- */
+    pir_gpio_init();
+    gy30_i2c_init();
+    led_gpio_init();
+    sht31_uart_init();
+
+    /* ---- 互斥锁 ---- */
+    s_sys_mutex = xSemaphoreCreateMutex();
+
+    ESP_LOGI("SYS", "========== ESP32 启动 ==========");
+}
+
 /* ======================== 主函数 ======================== */
 
 void app_main(void)
 {
-    /* 创建互斥锁 */
-    s_sys_mutex = xSemaphoreCreateMutex();//数据读取—写入互斥锁
-
-    /* 初始化硬件外设 */
-    pir_gpio_init();
-    gy30_i2c_init();
-    led_gpio_init();
+    /* 0. 串口 (传感器 debug 输出需要) */
     dbg_uart_init();
-    sht31_uart_init();
 
-    /* 初始化 WiFi (阻塞等待连接 + 创建 UDP socket) */
+    /* 1. 硬件初始化 (汇总打印) */
+    system_init();
+
+    /* 2. WiFi */
+    ESP_LOGI("SYS", "--- WiFi ---");
     wifi_init_sta();
 
+    /* 3. 安全 */
 #if KEY_EXCHANGE_ENABLE
-    /* 初始化密钥层 (ECDH 密钥对生成 + NVS 恢复) */
+    ESP_LOGI("SYS", "--- 安全 ---");
     if (key_layer_init()) {
-        ESP_LOGI("SYS", "密钥层初始化完成 (ECDH + HKDF)");
+        ESP_LOGI("SYS", "ECDH+HKDF OK");
     } else {
-        ESP_LOGW("SYS", "密钥层初始化失败, 加密功能不可用");
+        ESP_LOGW("SYS", "ECDH+HKDF FAIL");
     }
 #endif
 
-    /* 创建任务 */
-    xTaskCreate(sensor_task,    "sensor_task",    SENSOR_TASK_STACK_SIZE,
+    /* 4. 任务 */
+    ESP_LOGI("SYS", "--- 任务 ---");
+    ESP_LOGI("SYS", "加密:%s TLS:%s MQTT:%s HTTP:%s",
+             CRYPTO_ENABLE ? (crypto_get_mode() ? "SM4" : "AES") : "OFF",
+             MQTT_USE_TLS ? "ON" : "OFF",
+             PROTO_ENABLE_MQTT ? "ON" : "OFF",
+             PROTO_ENABLE_HTTP ? "ON" : "OFF");
+
+    xTaskCreate(sensor_task,    "sensor",    SENSOR_TASK_STACK_SIZE,
                 NULL, SENSOR_TASK_PRIORITY, NULL);
-    xTaskCreate(actuator_task,  "actuator_task",  ACTUATOR_TASK_STACK_SIZE,
+    xTaskCreate(actuator_task,  "actuator",  ACTUATOR_TASK_STACK_SIZE,
                 NULL, ACTUATOR_TASK_PRIORITY, NULL);
-    xTaskCreate(mqtt_task,      "mqtt_task",      MQTT_TASK_STACK_SIZE,
+    xTaskCreate(mqtt_task,      "mqtt",      MQTT_TASK_STACK_SIZE,
                 NULL, MQTT_TASK_PRIORITY, NULL);
 #if PROTO_ENABLE_HTTP
-    xTaskCreate(http_task,      "http_task",      HTTP_TASK_STACK_SIZE,
+    xTaskCreate(http_task,      "http",      HTTP_TASK_STACK_SIZE,
                 NULL, HTTP_TASK_PRIORITY, NULL);
 #endif
 
-    ESP_LOGI("SYS", "系统启动完成! MQTT:%s HTTP:%s COAP:%s",
-             PROTO_ENABLE_MQTT ? "ON" : "OFF",
-             PROTO_ENABLE_HTTP ? "ON" : "OFF",
-             PROTO_ENABLE_COAP ? "ON" : "OFF");
+    ESP_LOGI("SYS", "========== 启动完成 ==========");
 }
