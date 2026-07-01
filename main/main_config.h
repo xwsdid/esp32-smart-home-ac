@@ -53,8 +53,8 @@
 #define WIFI_MAX_RETRY      5
 
 /* MQTT Broker — beacon 自动发现优先, 下面为 fallback */
-static char  s_broker_ip[32] = "192.168.3.5";   /* 大禹 Broker IP */
-static int   s_broker_port    __attribute__((unused)) = 1883;
+extern char s_broker_ip[32];   /* 大禹 Broker IP */
+extern int s_broker_port;
 #define MQTT_BROKER_IP      s_broker_ip           /* 指向动态变量 */
 #define MQTT_BROKER_PORT    s_broker_port
 
@@ -164,7 +164,7 @@ static const char *TAG_KEY      = "KEY";
 
 
 /* MQTT 客户端句柄 */
-static esp_mqtt_client_handle_t s_mqtt_client = NULL;
+extern esp_mqtt_client_handle_t s_mqtt_client;
 
 /* ======================== 系统统一数据结构 ======================== */
 
@@ -193,20 +193,15 @@ typedef struct {
 } system_data_t;
 
 /* 全局系统数据 & 互斥锁 */
-static system_data_t s_sys_data = {0};
-static SemaphoreHandle_t s_sys_mutex = NULL;
+extern system_data_t s_sys_data;
+extern SemaphoreHandle_t s_sys_mutex;
 
 /* I2C 句柄 */
-static i2c_master_bus_handle_t s_i2c_bus = NULL;
-static i2c_master_dev_handle_t s_gy30_dev = NULL;
+extern i2c_master_bus_handle_t s_i2c_bus;
+extern i2c_master_dev_handle_t s_gy30_dev;
 
 void dbg_uart_printf(const char *fmt, ...);
 
-/* 共享变量 extern 声明 */
-extern system_data_t s_sys_data;
-extern SemaphoreHandle_t s_sys_mutex;
-extern i2c_master_bus_handle_t s_i2c_bus;
-extern i2c_master_dev_handle_t s_gy30_dev;
-extern esp_mqtt_client_handle_t s_mqtt_client;
+
 
 #endif

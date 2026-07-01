@@ -8,6 +8,16 @@
 #include "mqtt_app.h"
 #include "actuator.h"
 
+
+/* ===== 全局变量定义 (extern 声明在 main_config.h) ===== */
+SemaphoreHandle_t s_sys_mutex = NULL;
+system_data_t s_sys_data = {0};
+i2c_master_bus_handle_t s_i2c_bus = NULL;
+i2c_master_dev_handle_t s_gy30_dev = NULL;
+esp_mqtt_client_handle_t s_mqtt_client = NULL;
+char s_broker_ip[32] = "192.168.3.5";
+int s_broker_port = 1883;
+
 /* ======================== 调试串口输出 ======================== */
 
 static void dbg_uart_init(void)
