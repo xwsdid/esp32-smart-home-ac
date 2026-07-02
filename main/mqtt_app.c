@@ -210,6 +210,56 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                         }
                     }
                 }
+                /* 3. 门锁控制指令 */
+                else if (strstr((char *)rx_plain, "\"cmd\":\"door\"")) {
+                    int d_val = -1, d_pri = 10, d_lock = 5000, d_seq = 0;
+                    char *vp = strstr((char *)rx_plain, "\"val\":");
+                    if (vp) d_val = atoi(vp + 6);
+                    char *pp = strstr((char *)rx_plain, "\"priority\":");
+                    if (pp) d_pri = atoi(pp + 11);
+                    char *lp = strstr((char *)rx_plain, "\"lockMs\":");
+                    if (lp) d_lock = atoi(lp + 9);
+                    char *sp = strstr((char *)rx_plain, "\"seq\":");
+                    if (sp) d_seq = atoi(sp + 6);
+
+                    if (d_val == 0 || d_val == 1) {
+                        ESP_LOGI(TAG_ACTUATOR, "大禹 门锁 指令: %s (priority=%d)",
+                                 d_val ? "开锁" : "上锁", d_pri);
+
+                        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100))==pdTRUE) {
+                            s_sys_data.door_open   = (uint8_t)d_val;
+                            s_sys_data.door_locked = (uint8_t)(d_val ? 0 : 1);
+                            strncpy(s_sys_data.door_lock.owner, "dayu", 15);
+                            s_sys_data.door_lock.priority = d_pri;
+                            s_sys_data.door_lock.lock_until_ms =
+                                xTaskGetTickCount() + pdMS_TO_TICKS((uint32_t)d_lock);
+                            s_sys_data.door_lock.last_seq = d_seq;
+                            xSemaphoreGive(s_sys_mutex);
+                        }
+
+                        char ack[256];
+                        int ack_len = snprintf(ack, sizeof(ack),
+                            "{\"type\":\"ack\",\"cmd\":\"door\",\"ok\":true,"
+                            "\"val\":%d,\"locked\":%s,\"source\":\"esp32\",\"seq\":%d}",
+                            d_val, d_val ? "false" : "true", d_seq);
+                        uint8_t ack_iv[AES_IV_LEN], ack_ct[300], ack_tag[AES_TAG_LEN];
+                        size_t ack_ct_len = 0;
+                        esp_fill_random(ack_iv, sizeof(ack_iv));
+                        if (crypto_aes_encrypt((uint8_t *)ack, ack_len,
+                                               ack_iv, sizeof(ack_iv),
+                                               ack_ct, &ack_ct_len,
+                                               ack_tag, sizeof(ack_tag))) {
+                            uint8_t ack_pkt[400];
+                            memcpy(ack_pkt, ack_iv, AES_IV_LEN);
+                            memcpy(ack_pkt + AES_IV_LEN, ack_tag, AES_TAG_LEN);
+                            memcpy(ack_pkt + AES_IV_LEN + AES_TAG_LEN,
+                                   ack_ct, ack_ct_len);
+                            esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
+                                (char *)ack_pkt, AES_IV_LEN+AES_TAG_LEN+ack_ct_len, 1, 0);
+                            ESP_LOGI(TAG_MQTT, "Door ACK 已发送: ok=true seq=%d", d_seq);
+                        }
+                    }
+                }
             } else {
                 ESP_LOGW(TAG_MQTT, "解密失败! 密钥或格式不匹配, 数据长度=%d", ev->data_len);
             }
@@ -318,13 +368,15 @@ void mqtt_task(void *pvParameters)
             continue;
         }
 
-        /* ---- 构造 JSON payload (传感器 + LED + 锁状态) ---- */
-        uint8_t led_state = 0;
-        int lock_ttl_ms = 0;
+        /* ---- 构造 JSON payload (传感器 + LED + 门锁 + 锁状态) ---- */
+        uint8_t led_state = 0, door_state = 0, door_locked = 0;
+        int lock_ttl_ms = 0, door_lock_ttl = 0;
         char lock_owner[16] = "";
         int lock_priority = 0;
         if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-            led_state = s_sys_data.led_on;
+            led_state   = s_sys_data.led_on;
+            door_state  = s_sys_data.door_open;
+            door_locked = s_sys_data.door_locked;
             if (s_sys_data.led_lock.owner[0] != '\0') {
                 int32_t remaining = (int32_t)(s_sys_data.led_lock.lock_until_ms
                     - xTaskGetTickCount());
@@ -337,21 +389,25 @@ void mqtt_task(void *pvParameters)
             xSemaphoreGive(s_sys_mutex);
         }
 
-        char json_buf[384];
+        char json_buf[512];
         int json_len;
         if (lock_ttl_ms > 0) {
             json_len = snprintf(json_buf, sizeof(json_buf),
                 "{\"proto\":\"mqtt\",\"dev\":\"%s\","
                 "\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d,"
                 "\"led\":%d,"
-                "\"ledLock\":{\"owner\":\"%s\",\"priority\":%d,\"ttlMs\":%d}}",
+                "\"ledLock\":{\"owner\":\"%s\",\"priority\":%d,\"ttlMs\":%d},"
+                "\"door\":%d,\"locked\":%d}",
                 DEVICE_ID, temperature, humidity, light_lux, pir,
-                led_state, lock_owner, lock_priority, lock_ttl_ms);
+                led_state, lock_owner, lock_priority, lock_ttl_ms,
+                door_state, door_locked);
         } else {
             json_len = snprintf(json_buf, sizeof(json_buf),
                 "{\"proto\":\"mqtt\",\"dev\":\"%s\","
-                "\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d,\"led\":%d}",
-                DEVICE_ID, temperature, humidity, light_lux, pir, led_state);
+                "\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d,"
+                "\"led\":%d,\"door\":%d,\"locked\":%d}",
+                DEVICE_ID, temperature, humidity, light_lux, pir,
+                led_state, door_state, door_locked);
         }
 
         int publish_len = 0;

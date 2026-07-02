@@ -188,7 +188,10 @@ typedef struct {
     float    humidity;           /* 湿度 (%RH) */
     uint8_t  led_cmd;            /* LED 控制指令: 1=应点亮, 0=应熄灭 */
     uint8_t  led_on;             /* LED 实际状态: 1=亮, 0=灭 */
-    led_lock_t led_lock;         /* 控制锁 */
+    led_lock_t led_lock;         /* LED 控制锁 */
+    uint8_t  door_open;          /* 门锁状态: 1=开, 0=关 */
+    uint8_t  door_locked;        /* 门锁是否锁定: 1=锁定 */
+    led_lock_t door_lock;        /* 门锁控制锁 */
     uint32_t timestamp;          /* 最近一次更新时间 (tick) */
 } system_data_t;
 
