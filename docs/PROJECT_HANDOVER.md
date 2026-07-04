@@ -1,6 +1,6 @@
 # ESP32 项目完整交接文档
 
-> 最后更新: 2026-07-01 | 所有功能已验证通过
+> 最后更新: 2026-07-04 | HTTP通道建设中, 其他功能已验证通过
 
 ---
 
@@ -34,7 +34,8 @@ main_project-fen/
 │   ├── main_config.h              所有 #define / typedef / TAG / extern 声明 / 传感器引脚 / 证书
 │   ├── sensors.c/h         (300行) PIR + GY-30 BH1750 + SHT31 温湿度 + sensor_task
 │   ├── wifi_app.c/h        (100行) wifi_init_sta + wifi_event_handler
-│   ├── mqtt_app.c/h        (450行) mqtt_task + mqtt_event_handler + LED/门锁/crypto 指令解析 + http_task
+│   ├── mqtt_app.c/h        (450行) mqtt_task + mqtt_event_handler + LED/门锁/crypto 指令解析
+│   ├── http_app.c/h         (250行) HTTP数据上报(POST base64加密JSON) + 命令轮询(GET + 解密)
 │   ├── actuator.c/h        (100行) led_gpio_init + actuator_task + LED/门锁控制锁
 │   ├── crypto_layer.c/h    (450行) AES-256-GCM (PSA Crypto) + SM4-GCM (纯软件) + 运行时切换
 │   ├── key_layer.c/h       (240行) ECDH P-256 + HKDF-SHA256 + NVS + 密钥轮换
@@ -80,7 +81,7 @@ main_project-fen/
 #define CRYPTO_ENABLE       1        // 数据层加密 (AES/SM4)
 #define KEY_EXCHANGE_ENABLE 1        // 密钥层 ECDH+HKDF
 #define PROTO_ENABLE_MQTT   1        // MQTT 协议
-#define PROTO_ENABLE_HTTP   0        // HTTP 协议 (暂时关闭)
+#define PROTO_ENABLE_HTTP   1        // HTTP 协议 (已开启)
 #define PROTO_ENABLE_COAP   0        // CoAP 协议 (预留)
 #define DEVICE_ID           "esp32"  // 设备 ID
 
@@ -229,6 +230,8 @@ main_project-fen/
 - UDP 代码全部删除
 - 密钥 30 分钟自动轮换
 - SM4-GCM GHASH bit-reflect 和大禹 Node.js 对齐
+- HTTP 数据上报(POST base64加密JSON) + 命令轮询(GET) 已实现
+- HTTP LED 指令解密成功, AC/proto/crypto 指令待大禹排查
 
 ### ❌ 待完成
 
@@ -236,7 +239,8 @@ main_project-fen/
 | - | --------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------- |
 | 1 | **NVS 配网 + 串口配对模式** | 🔴     | WiFi/Broker 配置存 NVS，重启免配。启动 2-3 秒串口按键进入配对，上位机发 JSON 配网。上次实现被回退了，逻辑需要重新设计 |
 | 2 | **门锁硬件引脚**            | 🔴     | 当前只有状态记录，需要连接物理门锁模块 (继电器/电机) 并配 GPIO                                                        |
-| 3 | **HTTP 协议**               | 🟡     | 框架已有 (`PROTO_ENABLE_HTTP`)，http_task 已写但未测试                                                              |
+| 3 | **HTTP 协议**               | 🟡     | http_task已实现POST加密传感器+GET轮询命令。LED指令正常,但AC/proto/crypto指令HTTP解密失败(同一把密钥LED能解其他不能) |
+| 3.1 | **HTTP非LED指令解密失败** | 🔴     | 自测29B SM4-GCM加解密PASS。MQTT通道正常。疑大禹对不同指令走不同加密路径,待大禹排查                                 |
 | 4 | **CoAP 协议**               | 🟢     | 预留，不需要                                                                                                          |
 | 5 | **多 ESP32 支持**           | 🟡     | Topic 已支持 deviceId (`key/ecdh/pub/{id}`)，但需测试多个设备同时在线                                               |
 | 6 | **GY-30 传感器**            | 🟢     | 已正常工作，偶尔读取失败属正常                                                                                        |
