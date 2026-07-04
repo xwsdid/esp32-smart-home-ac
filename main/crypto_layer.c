@@ -74,6 +74,8 @@ void crypto_update_sm4_key(const uint8_t new_key[16]) {
     ESP_LOGI(TAG_CRYPTO, "SM4 密钥已更新 (ECDH 动态)");
 }
 
+const uint8_t* crypto_get_dynamic_sm4_key(void) { return g_dynamic_sm4_key; }
+
 /* ======================== PSA 初始化 ======================== */
 
 static bool crypto_psa_init(void)

@@ -109,19 +109,40 @@ void app_main(void)
                 NULL, HTTP_TASK_PRIORITY, NULL);
 #endif
 
-    /* ---- SM4自测: 小包(29B)加解密 ---- */
+    /* ---- 大禹测试向量验证 ---- */
     {
         extern void sm4_gcm_encrypt(const uint8_t*,const uint8_t*,size_t,const uint8_t*,uint8_t*,uint8_t*);
         extern bool sm4_gcm_decrypt(const uint8_t*,const uint8_t*,size_t,const uint8_t*,const uint8_t*,uint8_t*);
-        const char *test = "{\"cmd\":\"crypto\",\"val\":\"aes\"}"; // 29B
-        uint8_t tkey[16] = {0x01,0x23,0x45,0x67,0x89,0xAB,0xCD,0xEF,
-                             0xFE,0xDC,0xBA,0x98,0x76,0x54,0x32,0x10};
-        uint8_t tiv[12]; for(int i=0;i<12;i++)tiv[i]=i;
-        uint8_t tct[64], ttag[16], tpt[64];
-        sm4_gcm_encrypt(tkey, (uint8_t*)test, strlen(test), tiv, tct, ttag);
-        bool tok = sm4_gcm_decrypt(tkey, tct, strlen(test), tiv, ttag, tpt);
-        ESP_LOGI("SYS", "SM4 29B自测: %s", tok?"PASS":"FAIL");
-        if (tok) { tpt[strlen(test)]=0; ESP_LOGI("SYS", "  明文: %s", tpt); }
+        uint8_t dk[16] = {0x01,0x23,0x45,0x67,0x89,0xAB,0xCD,0xEF,
+                           0xFE,0xDC,0xBA,0x98,0x76,0x54,0x32,0x10};
+        uint8_t div[12] = {0x24,0xa6,0x53,0xf7,0x22,0xbb,0x96,0x0e,0xbe,0x2a,0x0c,0xfb};
+        const char *dpt = "{\"cmd\":\"ac\",\"brand\":\"格力\",\"temp\":24,\"power\":true}";
+        int dpt_len = strlen(dpt);
+        uint8_t dct[64], dtag[16], dresult[64];
+        sm4_gcm_encrypt(dk, (uint8_t*)dpt, dpt_len, div, dct, dtag);
+        printf("\n=== DAYU VECTOR TEST ===\n");
+        printf("  PT=%d: %s\n", dpt_len, dpt);
+        printf("  Dayu TAG: 30e6ac6c8077948ac619ee3fbe888664\n");
+        printf("  Our  TAG: "); for(int i=0;i<16;i++) printf("%02x",dtag[i]); printf("\n");
+        printf("  Dayu CT:  a9e59c32fab1c1d373eb32c60a1de0e7b2e079f8...\n");
+        printf("  Our  CT:  "); for(int i=0;i<dpt_len;i++) printf("%02x",dct[i]); printf("\n");
+        bool d_ok = sm4_gcm_decrypt(dk, dct, dpt_len, div, dtag, dresult);
+        printf("  Self decrypt: %s\n", d_ok?"PASS":"FAIL");
+        if (d_ok) { dresult[dpt_len]=0; printf("  Result: %s\n", dresult); }
+        /* 用大禹的完整包解密 */
+        uint8_t d_full[] = {
+            0x24,0xa6,0x53,0xf7,0x22,0xbb,0x96,0x0e,0xbe,0x2a,0x0c,0xfb,
+            0x30,0xe6,0xac,0x6c,0x80,0x77,0x94,0x8a,0xc6,0x19,0xee,0x3f,0xbe,0x88,0x86,0x64,
+            0xa9,0xe5,0x9c,0x32,0xfa,0xb1,0xc1,0xd3,0x73,0xeb,0x32,0xc6,0x0a,0x1d,0xe0,0xe7,
+            0xb2,0xe0,0x79,0xf8,0xe4,0xb9,0x30,0x6a,0xb2,0xdd,0x65,0x2c,0x95,0x19,0xce,0x9c,
+            0xb0,0x83,0xb6,0xef,0xef,0x69,0x20,0xfe,0x49,0x82,0x39,0xec,0x44,0xf5,0x26,0xcf,
+            0xfd,0x8b,0x48,0xe3
+        };
+        uint8_t d_plain[80];
+        bool d2 = sm4_gcm_decrypt(dk, d_full+28, dpt_len, d_full, d_full+12, d_plain);
+        printf("  Dayu pkt decrypt: %s\n", d2?"PASS":"FAIL");
+        if (d2) { d_plain[dpt_len]=0; printf("  Result: %s\n", d_plain); }
+        printf("=== END VECTOR ===\n\n");
     }
 
     ESP_LOGI("SYS", "========== 启动完成 ==========");

@@ -25,22 +25,24 @@ static int base64_encode(const uint8_t *src, int slen, char *dst, int dlen) {
 }
 
 static int base64_decode(const char *src, int slen, uint8_t *dst, int dlen) {
-    int j = 0;
+    int j = 0, pads = 0;
     for (int i = 0; i < slen; i += 4) {
         int v[4] = {-1,-1,-1,-1};
+        int valid = 0;
         for (int k = 0; k < 4 && i+k < slen; k++) {
             char c = src[i+k];
-            if (c == '=') break;
+            if (c == '=') { pads++; continue; }
+            pads = 0;
             char *p = strchr(b64_tbl, c);
-            if (p) v[k] = (int)(p - b64_tbl);
+            if (p) { v[k] = (int)(p - b64_tbl); valid++; }
         }
         if (v[0] >= 0) {
             uint32_t t = ((uint32_t)v[0] << 18) | ((v[1] >= 0 ? (uint32_t)v[1] : 0) << 12);
             if (v[1] >= 0) t |= ((v[2] >= 0 ? (uint32_t)v[2] : 0) << 6);
-            if (v[2] >= 0) t |= (uint32_t)(v[3] >= 0 ? v[3] : 0);
+            if (v[1] >= 0) t |= (uint32_t)(v[3] >= 0 ? v[3] : 0);
             if (j < dlen) dst[j++] = (uint8_t)(t >> 16);
-            if (v[1] >= 0 && j < dlen) dst[j++] = (uint8_t)(t >> 8);
-            if (v[2] >= 0 && j < dlen) dst[j++] = (uint8_t)t;
+            if (valid >= 3 && j < dlen) dst[j++] = (uint8_t)(t >> 8);
+            if (valid == 4 && j < dlen) dst[j++] = (uint8_t)t;
         }
     }
     return j;
@@ -195,24 +197,21 @@ void http_task(void *pvParameters)
                     if (b64e) {
                         *b64e = '\0';
                         int b64len = strlen(b64s);
+                        /* 补全base64 padding */
+                        while (b64len % 4) { b64s[b64len] = '='; b64len++; }
                         uint8_t *dec = malloc(b64len);
                         int dlen = base64_decode(b64s, b64len, dec, b64len);
-                        ESP_LOGI(TAG_HTTP, "base64(%d)→%dB hex=%02X%02X%02X%02X...",
-                                 b64len, dlen, dec[0],dec[1],dec[2],dec[3]);
+                        ESP_LOGI(TAG_HTTP, "b64(%d)→%dB IV=%02X%02X..TAG=%02X%02X..CT[0]=%02X",
+                                 b64len, dlen, dec[0],dec[1],dec[12],dec[13],dec[28]);
                         if (dlen >= 29) {
                             /* [IV(12)][TAG(16)][CT] 解密 */
                             const uint8_t *ivp = dec, *tgp = dec + AES_IV_LEN;
                             const uint8_t *ctp = dec + AES_IV_LEN + AES_TAG_LEN;
                             size_t clen = dlen - AES_IV_LEN - AES_TAG_LEN;
                             uint8_t plain[256]; size_t plen = 0;
-                            /* 解密: 当前算法 → 静态SM4兜底 */
-                            extern bool sm4_gcm_decrypt(const uint8_t*,const uint8_t*,size_t,const uint8_t*,const uint8_t*,uint8_t*);
-                            bool ok = crypto_aes_decrypt(ctp, clen, ivp, AES_IV_LEN,
-                                                          tgp, AES_TAG_LEN, plain, &plen);
-                            if (!ok) {
-                                ok = sm4_gcm_decrypt(CRYPTO_SM4_KEY, ctp, clen, ivp, tgp, plain);
-                                if (ok) ESP_LOGW(TAG_HTTP, "静态SM4兜底成功");
-                            }
+                            /* 和 MQTT 完全一样的解密入口 */
+                            bool ok = crypto_decrypt_fallback(ctp, clen, ivp, AES_IV_LEN,
+                                                               tgp, AES_TAG_LEN, plain, &plen);
                             if (ok) plen = clen;
                             if (ok) {
                                 plain[plen] = '\0';

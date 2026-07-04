@@ -27,6 +27,7 @@ bool crypto_get_mode(void);
 /* 运行时更新密钥 (ECDH 协商后调用) */
 void crypto_update_aes_key(const uint8_t new_key[32]);
 void crypto_update_sm4_key(const uint8_t new_key[16]);
+const uint8_t* crypto_get_dynamic_sm4_key(void);
 
 /* 解密容错: 动态密钥失败时自动回退静态密钥 (切换瞬间兜底) */
 bool crypto_decrypt_fallback(const uint8_t *ct, size_t ct_len,
