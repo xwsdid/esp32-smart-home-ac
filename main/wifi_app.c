@@ -50,15 +50,20 @@ void wifi_init_sta(void)
 
     wifi_config_t wifi_cfg = {
         .sta = {
-            .ssid = WIFI_SSID,
-            .password = WIFI_PASS,
+            .ssid = "",     /* 下面 strncpy 填充 */
+            .password = "", /* 下面 strncpy 填充 */
         },
     };
+    strncpy((char *)wifi_cfg.sta.ssid,     g_pairing_config.wifi_ssid,
+            sizeof(wifi_cfg.sta.ssid) - 1);
+    strncpy((char *)wifi_cfg.sta.password, g_pairing_config.wifi_pass,
+            sizeof(wifi_cfg.sta.password) - 1);
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    ESP_LOGI(TAG_WIFI, "WiFi STA 初始化完成, 正在连接 \"%s\"...", WIFI_SSID);
+    ESP_LOGI(TAG_WIFI, "WiFi STA 初始化完成, 正在连接 \"%s\"...",
+             g_pairing_config.wifi_ssid);
 
     /* 等待获取 IP (最多 15 秒) */
     ESP_LOGI(TAG_WIFI, "等待获取 IP...");

@@ -70,8 +70,18 @@ static void system_init(void)
 
 void app_main(void)
 {
-    /* 0. 串口 */
+    /* 0. 串口配网 (上电最早: NVS加载 + 配网窗口监听大禹) */
+    pairing_init();
+
+    /* 0b. 串口 debug (UART0 重配为 debug 输出) */
     dbg_uart_init();
+
+    /* 0c. 根据配网配置设置初始协议模式和加密模式 */
+    if (strcmp(g_pairing_config.transport, "http") == 0)
+        g_proto_mode = PROTO_MODE_HTTP_ONLY;
+    else
+        g_proto_mode = PROTO_MODE_MQTT_ONLY;
+    crypto_set_mode(g_pairing_config.crypto_sm4);
 
     /* 1. 硬件初始化 */
     system_init();
@@ -92,9 +102,10 @@ void app_main(void)
 
     /* 4. 任务 */
     ESP_LOGI("SYS", "--- 任务 ---");
-    ESP_LOGI("SYS", "加密:%s TLS:%s MQTT:%s HTTP:%s",
+    ESP_LOGI("SYS", "SSID:%s 加密:%s TLS:%s MQTT:%s HTTP:%s",
+             g_pairing_config.wifi_ssid,
              CRYPTO_ENABLE ? (crypto_get_mode() ? "SM4" : "AES") : "OFF",
-             MQTT_USE_TLS ? "ON" : "OFF",
+             MQTT_USE_TLS() ? "ON" : "OFF",
              PROTO_ENABLE_MQTT ? "ON" : "OFF",
              PROTO_ENABLE_HTTP ? "ON" : "OFF");
 

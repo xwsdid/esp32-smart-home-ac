@@ -24,32 +24,13 @@
 #include "esp_http_client.h"
 #include "crypto_layer.h"
 #include "key_layer.h"
-#include "esp_random.h"
-
-#include <stdio.h>
-#include <string.h>
-#include <stdarg.h>
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "freertos/semphr.h"
-#include "esp_log.h"
-#include "esp_err.h"
-#include "driver/gpio.h"
-#include "driver/uart.h"
-#include "driver/i2c_master.h"
-#include "esp_wifi.h"
-#include "esp_netif.h"
-#include "esp_event.h"
-#include "nvs_flash.h"
-#include "mqtt_client.h"
-#include "esp_http_client.h"
-#include "crypto_layer.h"
-#include "key_layer.h"
+#include "pairing.h"
 #include "esp_random.h"
 
 /* ======================== WiFi 配置 ======================== */
-#define WIFI_SSID           "HUAWEI-1GRK2Z"
-#define WIFI_PASS           "a9123456"
+/* SSID/Password 运行时来自 g_pairing_config (NVS 或 配网或 默认值) */
+#define WIFI_SSID()         (g_pairing_config.wifi_ssid)
+#define WIFI_PASS()         (g_pairing_config.wifi_pass)
 #define WIFI_MAX_RETRY      5
 
 /* MQTT Broker — beacon 自动发现优先, 下面为 fallback */
@@ -58,15 +39,15 @@ extern int s_broker_port;
 #define MQTT_BROKER_IP      s_broker_ip           /* 指向动态变量 */
 #define MQTT_BROKER_PORT    s_broker_port
 
-/* 传输层加密: 公共 Broker 没有证书, 先用明文验证, 拿到大禹证书后切 TLS */
-#define MQTT_USE_TLS        1   /* 大禹 TLS 已配置 */
+/* 传输层加密: 运行时根据 broker URL scheme 判断 (mqtts:// = TLS) */
+#define MQTT_USE_TLS()      pairing_broker_is_tls()
 #define MQTT_BROKER_PORT_TLS 8883
 
 #define MQTT_TOPIC_PUB      "esp32/sensor"       /* TODO: 上报传感器数据 topic */
 #define MQTT_TOPIC_SUB      "dayu/cmd"           /* TODO: 订阅指令 topic */
 
 /* ======================== 多协议支持 ======================== */
-#define DEVICE_ID           "esp32"              /* 设备标识, 大禹靠它识别 */
+#define DEVICE_ID()         (g_pairing_config.device_id)  /* 设备标识, 来自配网/NVS */
 #define PROTO_ENABLE_MQTT   1                    /* MQTT 协议 */
 #define PROTO_ENABLE_HTTP   1                    /* HTTP 协议 (broker bridge) */
 #define PROTO_ENABLE_COAP   0                    /* CoAP 协议(预留) */
@@ -79,8 +60,8 @@ extern int g_proto_mode;
 /* 密钥协商开关: 0=关闭(测试连通), 1=启用(ECDH+HKDF动态密钥) */
 #define KEY_EXCHANGE_ENABLE 1
 
-/* HTTP 配置 (拿到大禹地址后填入) */
-#define HTTP_TARGET_URL     "https://192.168.3.5:3444/api/http/sensor"
+/* HTTP 配置 — 运行时来自 g_pairing_config (NVS 或 配网或 默认值) */
+#define HTTP_TARGET_URL()   (g_pairing_config.http_url)
 
 /* 数据层加密开关: 0=明文JSON, 1=AES-256-GCM加密 */
 #define CRYPTO_ENABLE       1

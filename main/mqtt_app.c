@@ -11,11 +11,8 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
 
     switch ((esp_mqtt_event_id_t)event_id) {
     case MQTT_EVENT_CONNECTED:
-#if MQTT_USE_TLS
-        ESP_LOGI(TAG_MQTT, "已连接到 Broker (TLS 加密)");
-#else
-        ESP_LOGI(TAG_MQTT, "已连接到 Broker (明文)");
-#endif
+        ESP_LOGI(TAG_MQTT, "已连接到 Broker (%s)",
+                 MQTT_USE_TLS() ? "TLS 加密" : "明文");
         /* 订阅大禹下发指令的 topic */
         esp_mqtt_client_subscribe(s_mqtt_client, MQTT_TOPIC_SUB, 0);
         ESP_LOGI(TAG_MQTT, "已订阅 topic: %s", MQTT_TOPIC_SUB);
@@ -25,7 +22,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
         {
             char key_topic[64];
             snprintf(key_topic, sizeof(key_topic), "%s/%s",
-                     KEY_MQTT_TOPIC_PREFIX, DEVICE_ID);
+                     KEY_MQTT_TOPIC_PREFIX, DEVICE_ID());
             esp_mqtt_client_subscribe(s_mqtt_client, key_topic, 0);
             ESP_LOGI(TAG_MQTT, "已订阅密钥协商 topic: %s", key_topic);
 
@@ -52,7 +49,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
         {
             char key_topic[64];
             snprintf(key_topic, sizeof(key_topic), "%s/%s",
-                     KEY_MQTT_TOPIC_PREFIX, DEVICE_ID);
+                     KEY_MQTT_TOPIC_PREFIX, DEVICE_ID());
             size_t kt_len = strlen(key_topic);
         if (ev->topic_len == kt_len &&
             memcmp(ev->topic, key_topic, kt_len) == 0) {
@@ -87,7 +84,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                     char kack[128];
                     int klen = snprintf(kack, sizeof(kack),
                         "{\"type\":\"ack\",\"cmd\":\"key\",\"ok\":true,"
-                        "\"deviceId\":\"%s\",\"epoch\":%d}", DEVICE_ID, ep);
+                        "\"deviceId\":\"%s\",\"epoch\":%d}", DEVICE_ID(), ep);
                     uint8_t kiv[AES_IV_LEN], kct[256], ktg[AES_TAG_LEN];
                     size_t kcl = 0;
                     esp_fill_random(kiv, sizeof(kiv));
@@ -349,23 +346,15 @@ void mqtt_task(void *pvParameters)
 {
     ESP_LOGI(TAG_MQTT, "MQTT 任务已启动");
 
-    /* ---- 1. 构造 Broker URI ---- */
-    char broker_uri[128];
-#if MQTT_USE_TLS
-    snprintf(broker_uri, sizeof(broker_uri), "mqtts://%s:%d",
-             MQTT_BROKER_IP, MQTT_BROKER_PORT_TLS);
-#else
-    snprintf(broker_uri, sizeof(broker_uri), "mqtt://%s:%d",
-             MQTT_BROKER_IP, MQTT_BROKER_PORT);
-#endif
+    /* ---- 1. Broker URI (直接使用配网或 NVS 中的完整 URL) ---- */
+    const char *broker_uri = g_pairing_config.broker_url;
 
     /* ---- 2. 配置 MQTT 客户端 ---- */
     esp_mqtt_client_config_t mqtt_cfg = {
         .broker.address.uri = broker_uri,
         .session.keepalive = 120,  /* 心跳间隔120秒, 减少断连 */
-#if MQTT_USE_TLS
-        .broker.verification.certificate = s_mqtt_ca_cert,
-#endif
+        .broker.verification.certificate =
+            MQTT_USE_TLS() ? s_mqtt_ca_cert : NULL,
     };
 
     s_mqtt_client = esp_mqtt_client_init(&mqtt_cfg);
@@ -396,7 +385,7 @@ void mqtt_task(void *pvParameters)
             if (key_layer_rotate(new_pubkey, &new_len)) {
                 char key_topic[64];
                 snprintf(key_topic, sizeof(key_topic), "%s/%s",
-                         KEY_MQTT_TOPIC_PREFIX, DEVICE_ID);
+                         KEY_MQTT_TOPIC_PREFIX, DEVICE_ID());
                 esp_mqtt_client_publish(s_mqtt_client, key_topic,
                                         (char *)new_pubkey, new_len, 0, 0);
                 ESP_LOGI(TAG_KEY, "密钥轮换: 新公钥已发布 (%d 字节)", new_len);
@@ -449,7 +438,7 @@ void mqtt_task(void *pvParameters)
                 "\"led\":%d,"
                 "\"ledLock\":{\"owner\":\"%s\",\"priority\":%d,\"ttlMs\":%d},"
                 "\"door\":%d,\"locked\":%d}",
-                DEVICE_ID, temperature, humidity, light_lux, pir,
+                DEVICE_ID(), temperature, humidity, light_lux, pir,
                 led_state, lock_owner, lock_priority, lock_ttl_ms,
                 door_state, door_locked);
         } else {
@@ -457,7 +446,7 @@ void mqtt_task(void *pvParameters)
                 "{\"proto\":\"mqtt\",\"dev\":\"%s\","
                 "\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d,"
                 "\"led\":%d,\"door\":%d,\"locked\":%d}",
-                DEVICE_ID, temperature, humidity, light_lux, pir,
+                DEVICE_ID(), temperature, humidity, light_lux, pir,
                 led_state, door_state, door_locked);
         }
 
@@ -501,7 +490,7 @@ void mqtt_task(void *pvParameters)
                 ESP_LOGW(TAG_MQTT, "MQTT 发布失败: %d", ret);
             } else {
                 ESP_LOGI(TAG_MQTT, "MQTT 已发布 [%s%s]: %d 字节",
-                         MQTT_USE_TLS ? "TLS+" : "",
+                         MQTT_USE_TLS() ? "TLS+" : "",
                          CRYPTO_ENABLE ? (crypto_get_mode() ? "SM4" : "AES") : "明文", publish_len);
             }
         }

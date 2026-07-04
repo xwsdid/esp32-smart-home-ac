@@ -99,7 +99,7 @@ static void process_cmd(const char *plain) {
 
 void http_task(void *pvParameters)
 {
-    ESP_LOGI(TAG_HTTP, "HTTP task start → %s", HTTP_TARGET_URL);
+    ESP_LOGI(TAG_HTTP, "HTTP task start → %s", HTTP_TARGET_URL());
     int poll_seq = 0;
 
     while (1) {
@@ -126,7 +126,7 @@ void http_task(void *pvParameters)
         char json_buf[256];
         int json_len = snprintf(json_buf, sizeof(json_buf),
             "{\"proto\":\"http\",\"dev\":\"%s\",\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d}",
-            DEVICE_ID, temperature, humidity, light_lux, pir);
+            DEVICE_ID(), temperature, humidity, light_lux, pir);
         uint8_t iv[AES_IV_LEN], ct[256], tag[AES_TAG_LEN];
         size_t ct_len = 0;
         esp_fill_random(iv, sizeof(iv));
@@ -147,11 +147,11 @@ void http_task(void *pvParameters)
         char post_body[768];
         int body_len = snprintf(post_body, sizeof(post_body),
             "{\"deviceId\":\"%s\",\"topic\":\"%s\",\"payloadBase64\":\"%s\",\"crypto\":\"%s\"}",
-            DEVICE_ID, MQTT_TOPIC_PUB, b64, crypto_get_mode() ? "sm4" : "aes");
+            DEVICE_ID(), MQTT_TOPIC_PUB, b64, crypto_get_mode() ? "sm4" : "aes");
 
         /* ---- HTTP POST 上报 ---- */
         esp_http_client_config_t cfg = {
-            .url = HTTP_TARGET_URL, .timeout_ms = 5000,
+            .url = HTTP_TARGET_URL(), .timeout_ms = 5000,
             .cert_pem = s_mqtt_ca_cert,
         };
         esp_http_client_handle_t cli = esp_http_client_init(&cfg);
@@ -167,8 +167,12 @@ void http_task(void *pvParameters)
 
         /* ---- HTTP GET 轮询命令 ---- */
         poll_seq++;
+        char poll_url[256];
+        snprintf(poll_url, sizeof(poll_url),
+                 "https://192.168.3.5:3444/api/http/command?deviceId=%s",
+                 DEVICE_ID());
         esp_http_client_config_t gcfg = {
-            .url = "https://192.168.3.5:3444/api/http/command?deviceId=" DEVICE_ID,
+            .url = poll_url,
             .timeout_ms = 3000,
             .cert_pem = s_mqtt_ca_cert,
         };
