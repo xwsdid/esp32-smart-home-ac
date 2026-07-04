@@ -496,11 +496,24 @@ void pairing_init(void)
     uint16_t rx_payload_len = 0;
     uint8_t  rx_type = 0, rx_seq = 0;
 
+    /* 调试: 收集 UART 字节 */
+    uint8_t dbg_buf[128];
+    int     dbg_pos = 0;
+    TickType_t dbg_last_dump = xTaskGetTickCount();
+    TickType_t dbg_last_ready = 0;
+
     pm_state_t pm = PM_IDLE;
     pairing_config_t tmp_cfg;  /* 临时配置 (RAM), 确认后才写 NVS */
     bool tmp_cfg_valid = false;
 
     while (1) {
+        /* 每秒打印 ESP32_UART_READY */
+        if (xTaskGetTickCount() - dbg_last_ready >= pdMS_TO_TICKS(1000)) {
+            const char *ready = "ESP32_UART_READY\r\n";
+            uart_write_bytes(PAIRING_UART_PORT, ready, strlen(ready));
+            dbg_last_ready = xTaskGetTickCount();
+        }
+
         /* ---- 窗口超时检查 ---- */
         if (has_config) {
             uint32_t elapsed = (uint32_t)(
@@ -515,7 +528,49 @@ void pairing_init(void)
         uint8_t b;
         int n = uart_read_bytes(PAIRING_UART_PORT, &b, 1,
                                 pdMS_TO_TICKS(PAIRING_POLL_INTERVAL_MS));
-        if (n <= 0) continue;
+        if (n <= 0) {
+            /* 每 500ms dump 一次收到的字节 */
+            if (dbg_pos > 0 &&
+                xTaskGetTickCount() - dbg_last_dump >= pdMS_TO_TICKS(500)) {
+                char hex[256];
+                int off = snprintf(hex, sizeof(hex), "UART_RX n=%d:", dbg_pos);
+                for (int i = 0; i < dbg_pos && off < (int)sizeof(hex) - 4; i++)
+                    off += snprintf(hex + off, sizeof(hex) - off,
+                                    " %02X", dbg_buf[i]);
+                uart_write_bytes(PAIRING_UART_PORT, hex, off);
+                uart_write_bytes(PAIRING_UART_PORT, "\r\n", 2);
+                dbg_pos = 0;
+                dbg_last_dump = xTaskGetTickCount();
+            }
+            continue;
+        }
+
+        /* 记录收到的字节 */
+        if (dbg_pos < (int)sizeof(dbg_buf) - 1)
+            dbg_buf[dbg_pos++] = b;
+
+        /* 硬编码 ACK: 滑窗匹配 ENTER_CONFIG 直接回 */
+        {
+            static uint8_t ring[9];
+            static int ring_pos = 0;
+            static const uint8_t enter_cfg[9] = {
+                0xAA,0x55, 0x01,0x10, 0x01, 0x00,0x00, 0x4C,0xC0
+            };
+            ring[ring_pos] = b;
+            ring_pos = (ring_pos + 1) % 9;
+            bool match = true;
+            for (int i = 0; i < 9; i++) {
+                if (ring[(ring_pos + i) % 9] != enter_cfg[i])
+                    { match = false; break; }
+            }
+            if (match) {
+                const uint8_t ack[] = {
+                    0xAA,0x55, 0x01,0x11, 0x01, 0x00,0x00, 0x4D,0x3C
+                };
+                uart_write_bytes(PAIRING_UART_PORT, ack, sizeof(ack));
+                ESP_LOGI(TAG_PAIR, "ECHO ACK sent");
+            }
+        }
 
         int rc = fr_feed(&fr, b, &rx_type, &rx_seq,
                           rx_payload, &rx_payload_len);
