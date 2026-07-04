@@ -31,8 +31,8 @@ static uint8_t g_static_sm4_key[16] = {
 };  /* 静态密钥备份 (切换瞬间兜底) */
 
 /* 前置声明 (定义在后面) */
-static bool sm4_gcm_decrypt(const uint8_t *key, const uint8_t *ct, size_t ct_len,
-                             const uint8_t *iv, const uint8_t *tag, uint8_t *pt);
+bool sm4_gcm_decrypt(const uint8_t *key, const uint8_t *ct, size_t ct_len,
+                      const uint8_t *iv, const uint8_t *tag, uint8_t *pt);
 
 /* 解密容错: 先试动态密钥, 失败试静态密钥 */
 bool crypto_decrypt_fallback(const uint8_t *ct, size_t ct_len,

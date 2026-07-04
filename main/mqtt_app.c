@@ -112,7 +112,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
 
         /* ---- 接收大禹发来的数据 (HTTP模式跳过, 走HTTP轮询) ---- */
         if (g_proto_mode == PROTO_MODE_HTTP_ONLY) {
-            break;  /* HTTP模式: 不处理MQTT命令, 走HTTP轮询收指令 */
+            break;
         }
         ESP_LOGI(TAG_MQTT, "收到大禹消息 topic=%.*s, %d 字节",
                  ev->topic_len, ev->topic, ev->data_len);

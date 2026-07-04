@@ -109,5 +109,20 @@ void app_main(void)
                 NULL, HTTP_TASK_PRIORITY, NULL);
 #endif
 
+    /* ---- SM4自测: 小包(29B)加解密 ---- */
+    {
+        extern void sm4_gcm_encrypt(const uint8_t*,const uint8_t*,size_t,const uint8_t*,uint8_t*,uint8_t*);
+        extern bool sm4_gcm_decrypt(const uint8_t*,const uint8_t*,size_t,const uint8_t*,const uint8_t*,uint8_t*);
+        const char *test = "{\"cmd\":\"crypto\",\"val\":\"aes\"}"; // 29B
+        uint8_t tkey[16] = {0x01,0x23,0x45,0x67,0x89,0xAB,0xCD,0xEF,
+                             0xFE,0xDC,0xBA,0x98,0x76,0x54,0x32,0x10};
+        uint8_t tiv[12]; for(int i=0;i<12;i++)tiv[i]=i;
+        uint8_t tct[64], ttag[16], tpt[64];
+        sm4_gcm_encrypt(tkey, (uint8_t*)test, strlen(test), tiv, tct, ttag);
+        bool tok = sm4_gcm_decrypt(tkey, tct, strlen(test), tiv, ttag, tpt);
+        ESP_LOGI("SYS", "SM4 29B自测: %s", tok?"PASS":"FAIL");
+        if (tok) { tpt[strlen(test)]=0; ESP_LOGI("SYS", "  明文: %s", tpt); }
+    }
+
     ESP_LOGI("SYS", "========== 启动完成 ==========");
 }

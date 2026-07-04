@@ -205,13 +205,26 @@ void http_task(void *pvParameters)
                             const uint8_t *ctp = dec + AES_IV_LEN + AES_TAG_LEN;
                             size_t clen = dlen - AES_IV_LEN - AES_TAG_LEN;
                             uint8_t plain[256]; size_t plen = 0;
-                            if (crypto_decrypt_fallback(ctp, clen, ivp, AES_IV_LEN,
-                                                         tgp, AES_TAG_LEN, plain, &plen)) {
+                            /* 解密: 当前算法 → 静态SM4兜底 */
+                            extern bool sm4_gcm_decrypt(const uint8_t*,const uint8_t*,size_t,const uint8_t*,const uint8_t*,uint8_t*);
+                            bool ok = crypto_aes_decrypt(ctp, clen, ivp, AES_IV_LEN,
+                                                          tgp, AES_TAG_LEN, plain, &plen);
+                            if (!ok) {
+                                ok = sm4_gcm_decrypt(CRYPTO_SM4_KEY, ctp, clen, ivp, tgp, plain);
+                                if (ok) ESP_LOGW(TAG_HTTP, "静态SM4兜底成功");
+                            }
+                            if (ok) plen = clen;
+                            if (ok) {
                                 plain[plen] = '\0';
+                                ESP_LOGI(TAG_HTTP, "解密OK: %s", plain);
                                 process_cmd((char *)plain);
-                            } else {
-                                ESP_LOGW(TAG_HTTP, "HTTP解密失败 [%s] clen=%d",
-                                         crypto_get_mode()?"SM4":"AES", clen);
+                            }
+                            if (!ok) {
+                                ESP_LOGW(TAG_HTTP, "解密FAIL clen=%d dlen=%d", clen, dlen);
+                                /* 打印完整密文hex, 方便和大禹对齐 */
+                                printf("  FAIL pkt[%d]: ", dlen);
+                                for(int i=0;i<dlen&&i<64;i++)printf("%02X",dec[i]);
+                                printf("\n");
                             }
                         }
                         free(dec);
