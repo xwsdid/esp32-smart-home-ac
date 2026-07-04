@@ -28,6 +28,18 @@ bool crypto_get_mode(void);
 void crypto_update_aes_key(const uint8_t new_key[32]);
 void crypto_update_sm4_key(const uint8_t new_key[16]);
 
+/* 解密容错: 动态密钥失败时自动回退静态密钥 (切换瞬间兜底) */
+bool crypto_decrypt_fallback(const uint8_t *ct, size_t ct_len,
+                             const uint8_t *iv, size_t iv_len,
+                             const uint8_t *tag, size_t tag_len,
+                             uint8_t *pt, size_t *pt_len);
+
+/* 仅用静态SM4密钥解密 (调试用) */
+bool crypto_decrypt_static_sm4(const uint8_t *ct, size_t ct_len,
+                               const uint8_t *iv, size_t iv_len,
+                               const uint8_t *tag, size_t tag_len,
+                               uint8_t *pt, size_t *pt_len);
+
 /* ======================== 密钥/IV/Tag 长度 ======================== */
 #define AES_KEY_LEN     32  /* AES-256: 256 bits */
 #define AES_IV_LEN      12  /* GCM 推荐 96 bits nonce */

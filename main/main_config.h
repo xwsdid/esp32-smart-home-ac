@@ -68,14 +68,19 @@ extern int s_broker_port;
 /* ======================== 多协议支持 ======================== */
 #define DEVICE_ID           "esp32"              /* 设备标识, 大禹靠它识别 */
 #define PROTO_ENABLE_MQTT   1                    /* MQTT 协议 */
-#define PROTO_ENABLE_HTTP   0                    /* HTTP 协议 (测试连通时关闭) */
+#define PROTO_ENABLE_HTTP   1                    /* HTTP 协议 (broker bridge) */
 #define PROTO_ENABLE_COAP   0                    /* CoAP 协议(预留) */
+
+/* 运行时协议选择: 1=MQTT, 2=HTTP (大禹指令切换, 默认MQTT) */
+extern int g_proto_mode;
+#define PROTO_MODE_MQTT_ONLY 1
+#define PROTO_MODE_HTTP_ONLY 2
 
 /* 密钥协商开关: 0=关闭(测试连通), 1=启用(ECDH+HKDF动态密钥) */
 #define KEY_EXCHANGE_ENABLE 1
 
 /* HTTP 配置 (拿到大禹地址后填入) */
-#define HTTP_TARGET_URL     "http://192.168.3.7:8080/api/sensor"
+#define HTTP_TARGET_URL     "https://192.168.3.5:3444/api/http/sensor"
 
 /* 数据层加密开关: 0=明文JSON, 1=AES-256-GCM加密 */
 #define CRYPTO_ENABLE       1

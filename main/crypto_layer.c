@@ -25,6 +25,36 @@ static uint8_t g_dynamic_sm4_key[16] = {
     0xFE,0xDC,0xBA,0x98,0x76,0x54,0x32,0x10,
 };  /* 初始值 = 测试密钥, ECDH 协商后覆盖 */
 
+static uint8_t g_static_sm4_key[16] = {
+    0x01,0x23,0x45,0x67,0x89,0xAB,0xCD,0xEF,
+    0xFE,0xDC,0xBA,0x98,0x76,0x54,0x32,0x10,
+};  /* 静态密钥备份 (切换瞬间兜底) */
+
+/* 前置声明 (定义在后面) */
+static bool sm4_gcm_decrypt(const uint8_t *key, const uint8_t *ct, size_t ct_len,
+                             const uint8_t *iv, const uint8_t *tag, uint8_t *pt);
+
+/* 解密容错: 先试动态密钥, 失败试静态密钥 */
+bool crypto_decrypt_fallback(const uint8_t *ct, size_t ct_len,
+                             const uint8_t *iv, size_t iv_len,
+                             const uint8_t *tag, size_t tag_len,
+                             uint8_t *pt, size_t *pt_len) {
+    /* 尝试当前密钥 */
+    if (crypto_aes_decrypt(ct, ct_len, iv, iv_len, tag, tag_len, pt, pt_len))
+        return true;
+    /* 失败: 回退静态密钥 (切换瞬间兜底) */
+    if (g_sm4_mode) {
+        if (sm4_gcm_decrypt(g_static_sm4_key, ct, ct_len, iv, tag, pt)) {
+            *pt_len = ct_len;
+            ESP_LOGW(TAG_CRYPTO, "解密回退到静态SM4密钥");
+            return true;
+        }
+    } else {
+        /* AES回退需要PSA旧密钥, 这里先只支持SM4回退 */
+    }
+    return false;
+}
+
 void crypto_update_aes_key(const uint8_t new_key[32]) {
     if (s_aes_key_id != 0) {
         psa_destroy_key(s_aes_key_id);

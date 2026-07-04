@@ -27,6 +27,7 @@ static uint8_t      s_our_pubkey[KEY_PUBKEY_MAX_LEN];  /* 本机公钥 */
 static size_t       s_our_pubkey_len = 0;
 static key_material_t s_keys = {0};            /* 派生密钥 */
 static bool s_initialized = false;
+static int  g_key_epoch = 0;                   /* 协商计数 */
 
 /* HKDF 固定盐值 (后面可从 NVS 随机生成) */
 static const uint8_t HKDF_SALT[16] = {
@@ -191,9 +192,12 @@ bool key_layer_negotiate(const uint8_t *peer_pubkey, size_t peer_pub_len)
 
     /* 5. 持久化到 NVS */
     key_layer_save_nvs();
+    g_key_epoch++;  /* 协商完成, epoch递增 */
 
     return true;
 }
+
+int key_layer_get_epoch(void) { return g_key_epoch; }
 
 /* ======================== 密钥轮换 ======================== */
 

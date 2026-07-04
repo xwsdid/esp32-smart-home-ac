@@ -78,6 +78,11 @@ bool key_layer_negotiate(const uint8_t *peer_pubkey, size_t peer_pub_len);
 const key_material_t *key_layer_get_keys(void);
 
 /**
+ * @brief 获取当前协商 epoch (每次协商递增)
+ */
+int key_layer_get_epoch(void);
+
+/**
  * @brief 触发密钥轮换 (重新生成密钥对 + 发布新公钥)
  * @note 会把新公钥写入 pubkey_tx_buf, 外部负责 publish
  * @param[out] new_pubkey 新公钥 (65 bytes)

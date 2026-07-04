@@ -6,6 +6,7 @@
 #include "sensors.h"
 #include "wifi_app.h"
 #include "mqtt_app.h"
+#include "http_app.h"
 #include "actuator.h"
 
 
@@ -17,6 +18,7 @@ i2c_master_dev_handle_t s_gy30_dev = NULL;
 esp_mqtt_client_handle_t s_mqtt_client = NULL;
 char s_broker_ip[32] = "192.168.3.5";
 int s_broker_port = 1883;
+int g_proto_mode = PROTO_MODE_MQTT_ONLY;  /* 默认仅MQTT */
 
 /* ======================== 调试串口输出 ======================== */
 

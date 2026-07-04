@@ -80,7 +80,27 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
             if (key_layer_negotiate((const uint8_t *)ev->data, ev->data_len)) {
                 const key_material_t *keys = key_layer_get_keys();
                 if (keys) {
-                    ESP_LOGI(TAG_KEY, "密钥协商成功! AES+SM4 密钥已派生并存入 NVS");
+                    int ep = key_layer_get_epoch();
+                    ESP_LOGI(TAG_KEY, "密钥协商成功! epoch=%d", ep);
+
+                    /* 发 ACK 告知大禹新密钥已就绪 */
+                    char kack[128];
+                    int klen = snprintf(kack, sizeof(kack),
+                        "{\"type\":\"ack\",\"cmd\":\"key\",\"ok\":true,"
+                        "\"deviceId\":\"%s\",\"epoch\":%d}", DEVICE_ID, ep);
+                    uint8_t kiv[AES_IV_LEN], kct[256], ktg[AES_TAG_LEN];
+                    size_t kcl = 0;
+                    esp_fill_random(kiv, sizeof(kiv));
+                    if (crypto_aes_encrypt((uint8_t *)kack, klen, kiv, sizeof(kiv),
+                                           kct, &kcl, ktg, sizeof(ktg))) {
+                        uint8_t kpkt[400];
+                        memcpy(kpkt, kiv, AES_IV_LEN);
+                        memcpy(kpkt + AES_IV_LEN, ktg, AES_TAG_LEN);
+                        memcpy(kpkt + AES_IV_LEN + AES_TAG_LEN, kct, kcl);
+                        esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
+                            (char *)kpkt, AES_IV_LEN + AES_TAG_LEN + (int)kcl, 1, 0);
+                        ESP_LOGI(TAG_KEY, "Key ACK epoch=%d 已发送", ep);
+                    }
                 }
             } else {
                 ESP_LOGW(TAG_KEY, "密钥协商失败, 等待下次尝试");
@@ -90,7 +110,10 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
         } /* end key_topic scope */
 #endif
 
-        /* ---- 接收大禹发来的数据 ---- */
+        /* ---- 接收大禹发来的数据 (HTTP模式跳过, 走HTTP轮询) ---- */
+        if (g_proto_mode == PROTO_MODE_HTTP_ONLY) {
+            break;  /* HTTP模式: 不处理MQTT命令, 走HTTP轮询收指令 */
+        }
         ESP_LOGI(TAG_MQTT, "收到大禹消息 topic=%.*s, %d 字节",
                  ev->topic_len, ev->topic, ev->data_len);
 
@@ -105,15 +128,42 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
             uint8_t rx_plain[256];
             size_t rx_plain_len = 0;
 
-            if (crypto_aes_decrypt(rx_cipher, rx_cipher_len,
-                                   rx_iv, AES_IV_LEN,
-                                   rx_tag, AES_TAG_LEN,
-                                   rx_plain, &rx_plain_len)) {
+            if (crypto_decrypt_fallback(rx_cipher, rx_cipher_len,
+                                         rx_iv, AES_IV_LEN,
+                                         rx_tag, AES_TAG_LEN,
+                                         rx_plain, &rx_plain_len)) {
                 rx_plain[rx_plain_len] = '\0';
                 ESP_LOGI(TAG_MQTT, "解密成功! 明文: %s", rx_plain);
 
                 /* ---- 解析大禹指令 ---- */
 
+                /* 0. 协议切换指令: {"cmd":"proto","val":"mqtt/http"} */
+                if (strstr((char *)rx_plain, "\"cmd\":\"proto\"")) {
+                    if (strstr((char *)rx_plain, "\"val\":\"http\""))
+                        g_proto_mode = PROTO_MODE_HTTP_ONLY;
+                    else
+                        g_proto_mode = PROTO_MODE_MQTT_ONLY;
+                    const char *pn = (g_proto_mode==PROTO_MODE_MQTT_ONLY)?"mqtt":"http";
+                    ESP_LOGI(TAG_MQTT, "协议切换: %s", pn);
+
+                    /* 回复 ACK */
+                    char ack[128];
+                    int alen = snprintf(ack, sizeof(ack),
+                        "{\"type\":\"ack\",\"cmd\":\"proto\",\"val\":\"%s\",\"ok\":true}", pn);
+                    uint8_t aiv[AES_IV_LEN], act[256], atg[AES_TAG_LEN];
+                    size_t acl = 0;
+                    esp_fill_random(aiv, sizeof(aiv));
+                    if (crypto_aes_encrypt((uint8_t *)ack, alen, aiv, sizeof(aiv),
+                                           act, &acl, atg, sizeof(atg))) {
+                        uint8_t apkt[400];
+                        memcpy(apkt, aiv, AES_IV_LEN);
+                        memcpy(apkt + AES_IV_LEN, atg, AES_TAG_LEN);
+                        memcpy(apkt + AES_IV_LEN + AES_TAG_LEN, act, acl);
+                        esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
+                            (char *)apkt, AES_IV_LEN + AES_TAG_LEN + (int)acl, 1, 0);
+                        ESP_LOGI(TAG_MQTT, "Proto ACK: %s", pn);
+                    }
+                }
                 /* 1. 加密算法切换指令: {"cmd":"crypto","val":"aes"} */
                 if (strstr((char *)rx_plain, "\"cmd\":\"crypto\"")) {
                     bool switch_to_sm4 = (strstr((char *)rx_plain, "\"val\":\"sm4\"") != NULL);
@@ -312,14 +362,15 @@ void mqtt_task(void *pvParameters)
     /* ---- 2. 配置 MQTT 客户端 ---- */
     esp_mqtt_client_config_t mqtt_cfg = {
         .broker.address.uri = broker_uri,
+        .session.keepalive = 120,  /* 心跳间隔120秒, 减少断连 */
 #if MQTT_USE_TLS
-        /* 传输层加密: 加载 CA 证书验证 Broker */
         .broker.verification.certificate = s_mqtt_ca_cert,
 #endif
     };
 
     s_mqtt_client = esp_mqtt_client_init(&mqtt_cfg);
-    if (s_mqtt_client == NULL) {
+    if (s_mqtt_client == NULL
+    ) {
         ESP_LOGE(TAG_MQTT, "MQTT 客户端初始化失败");
         vTaskDelete(NULL);
         return;
@@ -370,7 +421,7 @@ void mqtt_task(void *pvParameters)
 
         /* ---- 构造 JSON payload (传感器 + LED + 门锁 + 锁状态) ---- */
         uint8_t led_state = 0, door_state = 0, door_locked = 0;
-        int lock_ttl_ms = 0, door_lock_ttl = 0;
+        int lock_ttl_ms = 0;
         char lock_owner[16] = "";
         int lock_priority = 0;
         if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
@@ -442,7 +493,7 @@ void mqtt_task(void *pvParameters)
         publish_len = json_len;
 #endif
 
-        if (s_mqtt_client != NULL) {
+        if (s_mqtt_client != NULL && g_proto_mode != PROTO_MODE_HTTP_ONLY) {
             int ret = esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
                                               (char *)publish_buf, publish_len,
                                               1, 0);
@@ -458,4 +509,5 @@ void mqtt_task(void *pvParameters)
         vTaskDelay(pdMS_TO_TICKS(SENSOR_READ_INTERVAL_MS));
     }
 }
+
 

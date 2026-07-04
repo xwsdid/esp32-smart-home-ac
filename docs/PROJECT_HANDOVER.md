@@ -59,14 +59,14 @@ main_project-fen/
 
 ## 三、硬件引脚
 
-| 外设 | 芯片 | 引脚 |
-|------|------|------|
-| PIR 人体红外 | SR602 | GPIO13 |
-| 光照传感器 | GY-30 BH1750 (I2C) | SDA=GPIO12, SCL=GPIO11 |
-| 温湿度传感器 | SHT31 (UART1) | RX=GPIO4, TX=GPIO5 |
-| LED 执行器 | GPIO | GPIO21, 高电平亮 (`LED_ON_LEVEL=1`) |
-| 调试串口 | UART0 | 板载 USB 转串口 |
-| **门锁** | **暂无硬件引脚** | 当前只做状态记录 |
+| 外设           | 芯片                   | 引脚                                  |
+| -------------- | ---------------------- | ------------------------------------- |
+| PIR 人体红外   | SR602                  | GPIO13                                |
+| 光照传感器     | GY-30 BH1750 (I2C)     | SDA=GPIO12, SCL=GPIO11                |
+| 温湿度传感器   | SHT31 (UART1)          | RX=GPIO4, TX=GPIO5                    |
+| LED 执行器     | GPIO                   | GPIO21, 高电平亮 (`LED_ON_LEVEL=1`) |
+| 调试串口       | UART0                  | 板载 USB 转串口                       |
+| **门锁** | **暂无硬件引脚** | 当前只做状态记录                      |
 
 ---
 
@@ -95,11 +95,11 @@ main_project-fen/
 
 ## 五、MQTT Topic
 
-| Topic | 方向 | 说明 |
-|-------|------|------|
-| `esp32/sensor` | ESP32→大禹 | 传感器数据 (加密 binary) |
-| `dayu/cmd` | 大禹→ESP32 | 控制指令 (加密 binary) |
-| `key/ecdh/pub/esp32` | 双向 | ECDH 公钥交换 |
+| Topic                  | 方向        | 说明                     |
+| ---------------------- | ----------- | ------------------------ |
+| `esp32/sensor`       | ESP32→大禹 | 传感器数据 (加密 binary) |
+| `dayu/cmd`           | 大禹→ESP32 | 控制指令 (加密 binary)   |
+| `key/ecdh/pub/esp32` | 双向        | ECDH 公钥交换            |
 
 ---
 
@@ -232,15 +232,15 @@ main_project-fen/
 
 ### ❌ 待完成
 
-| # | 任务 | 优先级 | 说明 |
-|---|------|--------|------|
-| 1 | **NVS 配网 + 串口配对模式** | 🔴 | WiFi/Broker 配置存 NVS，重启免配。启动 2-3 秒串口按键进入配对，上位机发 JSON 配网。上次实现被回退了，逻辑需要重新设计 |
-| 2 | **门锁硬件引脚** | 🔴 | 当前只有状态记录，需要连接物理门锁模块 (继电器/电机) 并配 GPIO |
-| 3 | **HTTP 协议** | 🟡 | 框架已有 (`PROTO_ENABLE_HTTP`)，http_task 已写但未测试 |
-| 4 | **CoAP 协议** | 🟢 | 预留，不需要 |
-| 5 | **多 ESP32 支持** | 🟡 | Topic 已支持 deviceId (`key/ecdh/pub/{id}`)，但需测试多个设备同时在线 |
-| 6 | **GY-30 传感器** | 🟢 | 已正常工作，偶尔读取失败属正常 |
-| 7 | **DRAM 优化** | 🟢 | 当前 30%，编译后的代码在 Flash，DRAM 主要被 WiFi+lwip+TLS 占用 |
+| # | 任务                              | 优先级 | 说明                                                                                                                  |
+| - | --------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------- |
+| 1 | **NVS 配网 + 串口配对模式** | 🔴     | WiFi/Broker 配置存 NVS，重启免配。启动 2-3 秒串口按键进入配对，上位机发 JSON 配网。上次实现被回退了，逻辑需要重新设计 |
+| 2 | **门锁硬件引脚**            | 🔴     | 当前只有状态记录，需要连接物理门锁模块 (继电器/电机) 并配 GPIO                                                        |
+| 3 | **HTTP 协议**               | 🟡     | 框架已有 (`PROTO_ENABLE_HTTP`)，http_task 已写但未测试                                                              |
+| 4 | **CoAP 协议**               | 🟢     | 预留，不需要                                                                                                          |
+| 5 | **多 ESP32 支持**           | 🟡     | Topic 已支持 deviceId (`key/ecdh/pub/{id}`)，但需测试多个设备同时在线                                               |
+| 6 | **GY-30 传感器**            | 🟢     | 已正常工作，偶尔读取失败属正常                                                                                        |
+| 7 | **DRAM 优化**               | 🟢     | 当前 30%，编译后的代码在 Flash，DRAM 主要被 WiFi+lwip+TLS 占用                                                        |
 
 ### ⚠️ 注意事项
 
@@ -257,6 +257,7 @@ main_project-fen/
 ### 编译
 
 VS Code 里点击 ESP-IDF 扩展的**构建按钮**（火炬图标）。关键文件：
+
 - `main/CMakeLists.txt` 列出了所有 SRCS
 - `idf_build.bat` 是 cmd 构建脚本（绕过 Git Bash 限制）
 - `dependencies.lock` 锁定 `espressif/mqtt` 版本
@@ -279,19 +280,19 @@ idf.py -p COM9 flash monitor
 
 ## 十一、大禹联调关键参数
 
-| 参数 | 值 |
-|------|-----|
-| ESP32 IP | DHCP 自动分配 (192.168.3.x) |
-| 大禹 Broker IP | beacon 自动发现 / 硬编码 192.168.3.5 |
-| MQTT TLS 端口 | 8883 |
-| CA 证书 | 大禹自签 PEM (硬编码在 main_config.h) |
-| Topic 上报 | `esp32/sensor` |
-| Topic 指令 | `dayu/cmd` |
-| Topic 密钥 | `key/ecdh/pub/esp32` |
-| 加密算法 | SM4-GCM (当前默认) |
-| ECDH 曲线 | P-256 (secp256r1) |
-| 公钥格式 | 65B 未压缩, 原始二进制 |
-| HKDF Salt | `C0FFEECAFEBABEDACEDEADBEEFFEEDFA` |
+| 参数           | 值                                    |
+| -------------- | ------------------------------------- |
+| ESP32 IP       | DHCP 自动分配 (192.168.3.x)           |
+| 大禹 Broker IP | beacon 自动发现 / 硬编码 192.168.3.5  |
+| MQTT TLS 端口  | 8883                                  |
+| CA 证书        | 大禹自签 PEM (硬编码在 main_config.h) |
+| Topic 上报     | `esp32/sensor`                      |
+| Topic 指令     | `dayu/cmd`                          |
+| Topic 密钥     | `key/ecdh/pub/esp32`                |
+| 加密算法       | SM4-GCM (当前默认)                    |
+| ECDH 曲线      | P-256 (secp256r1)                     |
+| 公钥格式       | 65B 未压缩, 原始二进制                |
+| HKDF Salt      | `C0FFEECAFEBABEDACEDEADBEEFFEEDFA`  |
 
 ---
 
