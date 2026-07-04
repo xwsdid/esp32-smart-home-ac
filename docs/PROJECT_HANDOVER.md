@@ -303,6 +303,10 @@ idf.py -p COM9 flash monitor
 ## 十二、Git 历史（从近到远）
 
 ```
+b542f1b docs: 更新PROJECT_HANDOVER — HTTP状态/LED/AC解密问题/最新开关配置
+8637af0 wip: HTTP命令轮询完成, LED指令可解密, AC/proto/crypto解密失败待排查
+46ab792 wip: HTTP命令轮询已收到LED指令, 其他指令解密失败待排查
+563cd6c docs: 完整项目交接文档 — 架构/硬件/协议/安全/待办/Git历史
 b69d527 fix: extern var fix
 0dfb92c refactor: 拆分main.c为6个模块文件 (sensors/wifi/mqtt/actuator/config)
 f795d24 refactor: 整理初始化日志, 模块化输出结构 (WiFi/安全/任务分节)
@@ -314,5 +318,4 @@ f795d24 refactor: 整理初始化日志, 模块化输出结构 (WiFi/安全/任�
 3d7a342 feat: AES/SM4运行时动态切换
 3799afa chore: 清理SM4自测代码, 恢复static函数, 准备联调
 fe97a47 feat: SM4-GCM加密双向通信验证通过
-86a4f15 feat: 传输层TLS — CA证书配置
 ```
