@@ -6,6 +6,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/uart.h"
+#include "driver/usb_serial_jtag.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "nvs_flash.h"
@@ -478,6 +479,10 @@ void pairing_init(void)
     uart_param_config(PAIRING_UART_PORT, &uart_cfg);
     uart_driver_install(PAIRING_UART_PORT, 1024, 0, 0, NULL, 0);
 
+    /* 初始化 USB Serial/JTAG 驱动 (Type-C USB口) */
+    usb_serial_jtag_driver_config_t usj_cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+    usb_serial_jtag_driver_install(&usj_cfg);
+
     /* 清空残留数据 */
     uint8_t flush[64];
     uart_read_bytes(PAIRING_UART_PORT, flush, sizeof(flush), pdMS_TO_TICKS(50));
@@ -507,10 +512,20 @@ void pairing_init(void)
     bool tmp_cfg_valid = false;
 
     while (1) {
-        /* 每秒打印 ESP32_UART_READY */
+        /* 每秒发 ESP32_UART_READY + CONFIG_MODE_ACK(0x11) 帧 */
         if (xTaskGetTickCount() - dbg_last_ready >= pdMS_TO_TICKS(1000)) {
             const char *ready = "ESP32_UART_READY\r\n";
             uart_write_bytes(PAIRING_UART_PORT, ready, strlen(ready));
+            /* 主动发 CONFIG_MODE_ACK 帧到 UART0 (CP2102) */
+            pairing_send_frame(PAIR_TYPE_CONFIG_MODE_ACK, 1);
+            /* 同时发到 USB Serial/JTAG (Type-C口) */
+            {
+                const uint8_t ack[] = {
+                    0xAA,0x55, 0x01,0x11, 0x01, 0x00,0x00, 0x4D,0x3C
+                };
+                usb_serial_jtag_write_bytes(ack, sizeof(ack), portMAX_DELAY);
+            }
+            ESP_LOGI(TAG_PAIR, "→ SPAM 0x11 (TEST)");
             dbg_last_ready = xTaskGetTickCount();
         }
 
