@@ -48,6 +48,60 @@ static int base64_decode(const char *src, int slen, uint8_t *dst, int dlen) {
     return j;
 }
 
+static void build_sensor_url(char *buf, size_t size) {
+    snprintf(buf, size, "%s/api/http/sensor", g_pairing_config.http_url);
+}
+
+static void send_crypto_ack(bool sm4, int sq)
+{
+    char ack[128];
+    int ack_len = snprintf(ack, sizeof(ack),
+        "{\"type\":\"ack\",\"cmd\":\"crypto\",\"ok\":true,"
+        "\"val\":\"%s\",\"seq\":%d}",
+        sm4 ? "sm4" : "aes", sq);
+    uint8_t ack_iv[AES_IV_LEN], ack_ct[256], ack_tag[AES_TAG_LEN];
+    size_t ack_ct_len = 0;
+    esp_fill_random(ack_iv, sizeof(ack_iv));
+    if (!crypto_aes_encrypt((uint8_t *)ack, ack_len,
+                           ack_iv, sizeof(ack_iv),
+                           ack_ct, &ack_ct_len,
+                           ack_tag, sizeof(ack_tag))) return;
+    uint8_t *ack_pkt = malloc(AES_IV_LEN + AES_TAG_LEN + ack_ct_len);
+    if (!ack_pkt) return;
+    memcpy(ack_pkt, ack_iv, AES_IV_LEN);
+    memcpy(ack_pkt + AES_IV_LEN, ack_tag, AES_TAG_LEN);
+    memcpy(ack_pkt + AES_IV_LEN + AES_TAG_LEN, ack_ct, ack_ct_len);
+    int ack_pkt_len = AES_IV_LEN + AES_TAG_LEN + (int)ack_ct_len;
+    int b64_max = (ack_pkt_len + 2) / 3 * 4 + 4;
+    char *b64 = malloc(b64_max);
+    if (!b64) { free(ack_pkt); return; }
+    base64_encode(ack_pkt, ack_pkt_len, b64, b64_max);
+    free(ack_pkt);
+    char *body = malloc(b64_max + 256);
+    if (!body) { free(b64); return; }
+    int body_len = snprintf(body, b64_max + 256,
+        "{\"deviceId\":\"%s\",\"topic\":\"dayu/ack\","
+        "\"payloadBase64\":\"%s\",\"crypto\":\"%s\"}",
+        DEVICE_ID(), b64, sm4 ? "sm4" : "aes");
+    free(b64);
+    char ack_url[256];
+    build_sensor_url(ack_url, sizeof(ack_url));
+    esp_http_client_config_t ack_cfg = {
+        .url = ack_url, .timeout_ms = 3000,
+        .cert_pem = s_mqtt_ca_cert,
+    };
+    esp_http_client_handle_t ack_cli = esp_http_client_init(&ack_cfg);
+    esp_http_client_set_method(ack_cli, HTTP_METHOD_POST);
+    esp_http_client_set_header(ack_cli, "Content-Type", "application/json");
+    esp_http_client_set_post_field(ack_cli, body, body_len);
+    esp_err_t ack_err = esp_http_client_perform(ack_cli);
+    ESP_LOGI(TAG_HTTP, "crypto ACK POST %s (status=%d)",
+             ack_err == ESP_OK ? "OK" : "FAIL",
+             ack_err == ESP_OK ? esp_http_client_get_status_code(ack_cli) : 0);
+    esp_http_client_cleanup(ack_cli);
+    free(body);
+}
+
 static void process_cmd(const char *plain) {
     ESP_LOGI(TAG_HTTP, "HTTP解密成功 [%s]: %s",
              crypto_get_mode()?"SM4":"AES", plain);
@@ -61,6 +115,10 @@ static void process_cmd(const char *plain) {
         if (sm4 || strstr(plain, "\"val\":\"aes\"")) {
             crypto_set_mode(sm4);
             ESP_LOGI(TAG_HTTP, "crypto→%s", sm4?"SM4":"AES");
+            int sq = 0;
+            char *sp = strstr(plain, "\"seq\":");
+            if (sp) sq = atoi(sp + 6);
+            send_crypto_ack(sm4, sq);
         }
     }
     else if (strstr(plain, "\"cmd\":\"led\"")) {
@@ -99,7 +157,9 @@ static void process_cmd(const char *plain) {
 
 void http_task(void *pvParameters)
 {
-    ESP_LOGI(TAG_HTTP, "HTTP task start → %s", HTTP_TARGET_URL());
+    char sensor_url[256];
+    build_sensor_url(sensor_url, sizeof(sensor_url));
+    ESP_LOGI(TAG_HTTP, "HTTP task start → %s", sensor_url);
     int poll_seq = 0;
 
     while (1) {
@@ -151,7 +211,7 @@ void http_task(void *pvParameters)
 
         /* ---- HTTP POST 上报 ---- */
         esp_http_client_config_t cfg = {
-            .url = HTTP_TARGET_URL(), .timeout_ms = 5000,
+            .url = sensor_url, .timeout_ms = 5000,
             .cert_pem = s_mqtt_ca_cert,
         };
         esp_http_client_handle_t cli = esp_http_client_init(&cfg);
@@ -169,8 +229,8 @@ void http_task(void *pvParameters)
         poll_seq++;
         char poll_url[256];
         snprintf(poll_url, sizeof(poll_url),
-                 "https://192.168.3.5:3444/api/http/command?deviceId=%s",
-                 DEVICE_ID());
+                 "%s/api/http/command?deviceId=%s",
+                 g_pairing_config.http_url, DEVICE_ID());
         esp_http_client_config_t gcfg = {
             .url = poll_url,
             .timeout_ms = 3000,
