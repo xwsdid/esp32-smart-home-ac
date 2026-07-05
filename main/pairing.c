@@ -87,6 +87,7 @@ static void pairing_send_frame(uint8_t type, uint8_t seq)
     int len = pairing_build_frame(buf, sizeof(buf), type, seq, NULL, 0);
     if (len > 0) {
         uart_write_bytes(PAIRING_UART_PORT, buf, len);
+        usb_serial_jtag_write_bytes(buf, len, portMAX_DELAY);
     }
 }
 
@@ -100,6 +101,7 @@ static void pairing_send_json(uint8_t type, uint8_t seq, const char *json)
                                   (const uint8_t *)json, (uint16_t)strlen(json));
     if (len > 0) {
         uart_write_bytes(PAIRING_UART_PORT, buf, len);
+        usb_serial_jtag_write_bytes(buf, len, portMAX_DELAY);
     }
 }
 
@@ -284,8 +286,7 @@ static bool pairing_parse_config_json(const uint8_t *payload, uint16_t len,
     memcpy(json, payload, copy_len);
     json[copy_len] = '\0';
 
-    ESP_LOGI(TAG_PAIR, "解析配网 JSON: %s", json);
-
+    /* 不打印完整 JSON 到 USB (会冲掉后面的 ACK 帧), 只打印摘要 */
     json_get_str(json, "ssid",       cfg->wifi_ssid,  sizeof(cfg->wifi_ssid));
     json_get_str(json, "password",   cfg->wifi_pass,  sizeof(cfg->wifi_pass));
     json_get_str(json, "brokerUrl",  cfg->broker_url, sizeof(cfg->broker_url));
@@ -304,21 +305,21 @@ static bool pairing_parse_config_json(const uint8_t *payload, uint16_t len,
         strncpy(cfg->transport, "mqtt", sizeof(cfg->transport) - 1);
     }
 
-    /* 有效性检查 — 报告具体缺失字段 */
+    /* 有效性检查 */
     if (cfg->wifi_ssid[0] == '\0') {
-        ESP_LOGE(TAG_PAIR, "JSON missing: ssid  (json=%s)", json);
+        ESP_LOGE(TAG_PAIR, "JSON missing: ssid");
         return false;
     }
     if (cfg->wifi_pass[0] == '\0') {
-        ESP_LOGE(TAG_PAIR, "JSON missing: password  (json=%s)", json);
+        ESP_LOGE(TAG_PAIR, "JSON missing: password");
         return false;
     }
     if (cfg->broker_url[0] == '\0') {
-        ESP_LOGE(TAG_PAIR, "JSON missing: brokerUrl  (json=%s)", json);
+        ESP_LOGE(TAG_PAIR, "JSON missing: brokerUrl");
         return false;
     }
 
-    ESP_LOGI(TAG_PAIR, "SSID=*** 已解析, broker=%s", cfg->broker_url);
+    ESP_LOGI(TAG_PAIR, "JSON OK, broker=%s", cfg->broker_url);
     /* 注意: 不打印 WiFi 明文密码 */
     return true;
 }
@@ -512,20 +513,23 @@ void pairing_init(void)
     bool tmp_cfg_valid = false;
 
     while (1) {
-        /* 每秒发 ESP32_UART_READY + CONFIG_MODE_ACK(0x11) 帧 */
+        /* 配网模式前: 每秒发 ESP32_UART_READY + SPAM 0x11 */
+        /* 进入配网模式后: 停止 SPAM, 只发 READY */
         if (xTaskGetTickCount() - dbg_last_ready >= pdMS_TO_TICKS(1000)) {
             const char *ready = "ESP32_UART_READY\r\n";
             uart_write_bytes(PAIRING_UART_PORT, ready, strlen(ready));
-            /* 主动发 CONFIG_MODE_ACK 帧到 UART0 (CP2102) */
-            pairing_send_frame(PAIR_TYPE_CONFIG_MODE_ACK, 1);
-            /* 同时发到 USB Serial/JTAG (Type-C口) */
-            {
-                const uint8_t ack[] = {
-                    0xAA,0x55, 0x01,0x11, 0x01, 0x00,0x00, 0x4D,0x3C
-                };
-                usb_serial_jtag_write_bytes(ack, sizeof(ack), portMAX_DELAY);
+            if (pm == PM_IDLE) {
+                /* 主动发 CONFIG_MODE_ACK 帧到 UART0 (CP2102) */
+                pairing_send_frame(PAIR_TYPE_CONFIG_MODE_ACK, 1);
+                /* 同时发到 USB Serial/JTAG (Type-C口) */
+                {
+                    const uint8_t ack[] = {
+                        0xAA,0x55, 0x01,0x11, 0x01, 0x00,0x00, 0x4D,0x3C
+                    };
+                    usb_serial_jtag_write_bytes(ack, sizeof(ack), portMAX_DELAY);
+                }
+                ESP_LOGI(TAG_PAIR, "→ SPAM 0x11 (TEST)");
             }
-            ESP_LOGI(TAG_PAIR, "→ SPAM 0x11 (TEST)");
             dbg_last_ready = xTaskGetTickCount();
         }
 
@@ -539,12 +543,15 @@ void pairing_init(void)
             }
         }
 
-        /* ---- 读取串口 ---- */
+        /* ---- 读取串口 (UART0 + USB Serial/JTAG 双口监听) ---- */
         uint8_t b;
-        int n = uart_read_bytes(PAIRING_UART_PORT, &b, 1,
-                                pdMS_TO_TICKS(PAIRING_POLL_INTERVAL_MS));
+        int n;
+        /* 先试 UART0 (COM口), 再试 USB Serial/JTAG (Type-C口) */
+        n = uart_read_bytes(PAIRING_UART_PORT, &b, 1,
+                            pdMS_TO_TICKS(1));
+        if (n <= 0)
+            n = usb_serial_jtag_read_bytes(&b, 1, 1);
         if (n <= 0) {
-            /* 每 500ms dump 一次收到的字节 */
             if (dbg_pos > 0 &&
                 xTaskGetTickCount() - dbg_last_dump >= pdMS_TO_TICKS(500)) {
                 char hex[256];
@@ -615,23 +622,38 @@ void pairing_init(void)
             break;
 
         case PAIR_TYPE_CONFIG_SET:     /* 0x20 */
-            if (pm >= PM_CONFIG_MODE) {
-                if (pairing_parse_config_json(rx_payload, rx_payload_len,
-                                               &tmp_cfg)) {
-                    tmp_cfg_valid = true;
-                    pm = PM_CONFIG_RCVD;
-                    pairing_send_frame(PAIR_TYPE_CONFIG_ACK, rx_seq);
-                    ESP_LOGI(TAG_PAIR, "→ 0x21 (CONFIG_ACK)");
-                } else {
-                    char err[80];
-                    snprintf(err, sizeof(err),
-                             "JSON fail len=%d head=%.20s",
-                             rx_payload_len,
-                             rx_payload_len > 0 ? (const char *)rx_payload : "");
-                    pairing_send_error(rx_seq, err);
+            /* 不检查 pm 状态 — 崩溃重启后大禹可能直接发 0x20 */
+            if (!pm) pm = PM_CONFIG_MODE;
+            if (pairing_parse_config_json(rx_payload, rx_payload_len,
+                                           &tmp_cfg)) {
+                tmp_cfg_valid = true;
+                pm = PM_CONFIG_RCVD;
+                /* 先发 ACK，再打日志，连发3次确保大禹捕获 */
+                {
+                    uint8_t ack_buf[16];
+                    int ack_len = pairing_build_frame(ack_buf, sizeof(ack_buf),
+                                        PAIR_TYPE_CONFIG_ACK, rx_seq, NULL, 0);
+                    if (ack_len > 0) {
+                        /* 连发多次到 Type-C, 确认送达 */
+                        for (int rep = 0; rep < 3; rep++) {
+                            int wr = usb_serial_jtag_write_bytes(ack_buf, ack_len, pdMS_TO_TICKS(100));
+                            if (wr <= 0)
+                                ESP_LOGW(TAG_PAIR, "0x21 USB write ret=%d rep=%d", wr, rep);
+                        }
+                        /* 也发 UART0 */
+                        uart_write_bytes(PAIRING_UART_PORT, ack_buf, ack_len);
+                    }
                 }
+                /* 最后再打日志 */
+                ESP_LOGI(TAG_PAIR, "→ 0x21 (CONFIG_ACK) seq=%d", rx_seq);
+                ESP_LOGI(TAG_PAIR, "→ 0x21 (CONFIG_ACK)");
             } else {
-                pairing_send_error(rx_seq, "Not in config mode");
+                char err[80];
+                snprintf(err, sizeof(err),
+                         "JSON fail len=%d head=%.20s",
+                         rx_payload_len,
+                         rx_payload_len > 0 ? (const char *)rx_payload : "");
+                pairing_send_error(rx_seq, err);
             }
             break;
 
