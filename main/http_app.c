@@ -52,13 +52,14 @@ static void build_sensor_url(char *buf, size_t size) {
     snprintf(buf, size, "%s/api/http/sensor", g_pairing_config.http_url);
 }
 
-static void send_crypto_ack(bool sm4, int sq)
+/* 通用 HTTP ACK 发送: POST 加密 ACK 到 /api/http/sensor */
+static void send_http_ack(const char *cmd, const char *val, int sq)
 {
     char ack[128];
     int ack_len = snprintf(ack, sizeof(ack),
-        "{\"type\":\"ack\",\"cmd\":\"crypto\",\"ok\":true,"
+        "{\"type\":\"ack\",\"cmd\":\"%s\",\"ok\":true,"
         "\"val\":\"%s\",\"seq\":%d}",
-        sm4 ? "sm4" : "aes", sq);
+        cmd, val, sq);
     uint8_t ack_iv[AES_IV_LEN], ack_ct[256], ack_tag[AES_TAG_LEN];
     size_t ack_ct_len = 0;
     esp_fill_random(ack_iv, sizeof(ack_iv));
@@ -82,7 +83,7 @@ static void send_crypto_ack(bool sm4, int sq)
     int body_len = snprintf(body, b64_max + 256,
         "{\"deviceId\":\"%s\",\"topic\":\"dayu/ack\","
         "\"payloadBase64\":\"%s\",\"crypto\":\"%s\"}",
-        DEVICE_ID(), b64, sm4 ? "sm4" : "aes");
+        DEVICE_ID(), b64, crypto_get_mode() ? "sm4" : "aes");
     free(b64);
     char ack_url[256];
     build_sensor_url(ack_url, sizeof(ack_url));
@@ -106,19 +107,20 @@ static void process_cmd(const char *plain) {
     ESP_LOGI(TAG_HTTP, "HTTP解密成功 [%s]: %s",
              crypto_get_mode()?"SM4":"AES", plain);
     if (strstr(plain, "\"cmd\":\"proto\"")) {
-        if (strstr(plain, "\"val\":\"http\"")) g_proto_mode = PROTO_MODE_HTTP_ONLY;
-        else g_proto_mode = PROTO_MODE_MQTT_ONLY;
-        ESP_LOGI(TAG_HTTP, "proto→%s", g_proto_mode==PROTO_MODE_MQTT_ONLY?"MQTT":"HTTP");
+        const char *val = strstr(plain, "\"val\":\"http\"") ? "http" : "mqtt";
+        g_proto_mode = (val[0] == 'h') ? PROTO_MODE_HTTP_ONLY : PROTO_MODE_MQTT_ONLY;
+        ESP_LOGI(TAG_HTTP, "proto→%s", val);
+        int sq = 0; char *sp = strstr(plain, "\"seq\":"); if (sp) sq = atoi(sp + 6);
+        send_http_ack("proto", val, sq);
     }
     else if (strstr(plain, "\"cmd\":\"crypto\"")) {
         bool sm4 = strstr(plain, "\"val\":\"sm4\"") != NULL;
         if (sm4 || strstr(plain, "\"val\":\"aes\"")) {
             crypto_set_mode(sm4);
-            ESP_LOGI(TAG_HTTP, "crypto→%s", sm4?"SM4":"AES");
-            int sq = 0;
-            char *sp = strstr(plain, "\"seq\":");
-            if (sp) sq = atoi(sp + 6);
-            send_crypto_ack(sm4, sq);
+            const char *val = sm4 ? "sm4" : "aes";
+            ESP_LOGI(TAG_HTTP, "crypto→%s", val);
+            int sq = 0; char *sp = strstr(plain, "\"seq\":"); if (sp) sq = atoi(sp + 6);
+            send_http_ack("crypto", val, sq);
         }
     }
     else if (strstr(plain, "\"cmd\":\"led\"")) {
