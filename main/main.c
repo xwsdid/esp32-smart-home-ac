@@ -98,6 +98,8 @@ void app_main(void)
     } else {
         ESP_LOGW("SYS", "ECDH+HKDF FAIL");
     }
+    /* Reset 后统一回退静态密钥, epoch=0, 等大禹重新 ECDH */
+    key_layer_reset_boot();
 #endif
 
     /* 4. 任务 */

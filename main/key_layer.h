@@ -101,4 +101,10 @@ bool key_layer_save_nvs(void);
  */
 bool key_layer_load_nvs(void);
 
+/**
+ * @brief Reset 后回退到静态密钥 (epoch=0, keySource=static)
+ *        发 boot 通知后调用, 等大禹重新发起 ECDH
+ */
+void key_layer_reset_boot(void);
+
 #endif /* KEY_LAYER_H */

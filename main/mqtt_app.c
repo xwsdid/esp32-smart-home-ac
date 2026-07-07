@@ -17,6 +17,35 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
         esp_mqtt_client_subscribe(s_mqtt_client, MQTT_TOPIC_SUB, 0);
         ESP_LOGI(TAG_MQTT, "已订阅 topic: %s", MQTT_TOPIC_SUB);
 
+        /* Boot 通知: 告知大禹 epoch=0, keySource=static */
+        {
+            static bool boot_sent = false;
+            if (!boot_sent) {
+                boot_sent = true;
+                char boot[128];
+                int blen = snprintf(boot, sizeof(boot),
+                    "{\"type\":\"boot\",\"deviceId\":\"%s\","
+                    "\"epoch\":0,\"keySource\":\"static\","
+                    "\"crypto\":\"%s\",\"transport\":\"mqtt\"}",
+                    DEVICE_ID(), crypto_get_mode() ? "sm4" : "aes");
+                uint8_t biv[AES_IV_LEN], bct[256], btg[AES_TAG_LEN];
+                size_t bcl = 0;
+                esp_fill_random(biv, sizeof(biv));
+                if (crypto_aes_encrypt((uint8_t *)boot, blen,
+                                       biv, sizeof(biv), bct, &bcl,
+                                       btg, sizeof(btg))) {
+                    uint8_t bpkt[400];
+                    memcpy(bpkt, biv, AES_IV_LEN);
+                    memcpy(bpkt + AES_IV_LEN, btg, AES_TAG_LEN);
+                    memcpy(bpkt + AES_IV_LEN + AES_TAG_LEN, bct, bcl);
+                    esp_mqtt_client_publish(s_mqtt_client, "esp32/status",
+                        (char *)bpkt,
+                        AES_IV_LEN + AES_TAG_LEN + (int)bcl, 1, 0);
+                    ESP_LOGI(TAG_MQTT, "Boot sent: epoch=0 keySource=static");
+                }
+            }
+        }
+
 #if KEY_EXCHANGE_ENABLE
         /* 订阅 + 发布密钥协商 topic: key/ecdh/pub/{deviceId} */
         {
@@ -84,7 +113,11 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                     char kack[128];
                     int klen = snprintf(kack, sizeof(kack),
                         "{\"type\":\"ack\",\"cmd\":\"key\",\"ok\":true,"
-                        "\"deviceId\":\"%s\",\"epoch\":%d}", DEVICE_ID(), ep);
+                        "\"deviceId\":\"%s\",\"epoch\":%d,"
+                        "\"keySource\":\"dynamic\","
+                        "\"crypto\":\"%s\",\"transport\":\"mqtt\"}",
+                        DEVICE_ID(), ep,
+                        crypto_get_mode() ? "sm4" : "aes");
                     uint8_t kiv[AES_IV_LEN], kct[256], ktg[AES_TAG_LEN];
                     size_t kcl = 0;
                     esp_fill_random(kiv, sizeof(kiv));
@@ -352,7 +385,7 @@ void mqtt_task(void *pvParameters)
     /* ---- 2. 配置 MQTT 客户端 ---- */
     esp_mqtt_client_config_t mqtt_cfg = {
         .broker.address.uri = broker_uri,
-        .session.keepalive = 120,  /* 心跳间隔120秒, 减少断连 */
+        .session.keepalive = 30,   /* 对齐大禹 30s 心跳 */
         .broker.verification.certificate =
             MQTT_USE_TLS() ? s_mqtt_ca_cert : NULL,
     };
@@ -485,7 +518,7 @@ void mqtt_task(void *pvParameters)
         if (s_mqtt_client != NULL && g_proto_mode != PROTO_MODE_HTTP_ONLY) {
             int ret = esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
                                               (char *)publish_buf, publish_len,
-                                              1, 0);
+                                              0, 0);  /* QoS 0, 对齐大禹 */
             if (ret < 0) {
                 ESP_LOGW(TAG_MQTT, "MQTT 发布失败: %d", ret);
             } else {

@@ -162,6 +162,52 @@ void http_task(void *pvParameters)
     char sensor_url[256];
     build_sensor_url(sensor_url, sizeof(sensor_url));
     ESP_LOGI(TAG_HTTP, "HTTP task start → %s", sensor_url);
+
+    /* Boot 通知: HTTP POST 加密 boot JSON */
+    {
+        char boot[128];
+        int blen = snprintf(boot, sizeof(boot),
+            "{\"type\":\"boot\",\"deviceId\":\"%s\","
+            "\"epoch\":0,\"keySource\":\"static\","
+            "\"crypto\":\"%s\",\"transport\":\"http\"}",
+            DEVICE_ID(), crypto_get_mode() ? "sm4" : "aes");
+        uint8_t biv[AES_IV_LEN], bct[256], btg[AES_TAG_LEN];
+        size_t bcl = 0;
+        esp_fill_random(biv, sizeof(biv));
+        if (crypto_aes_encrypt((uint8_t *)boot, blen,
+                               biv, sizeof(biv), bct, &bcl,
+                               btg, sizeof(btg))) {
+            uint8_t bpkt[400];
+            memcpy(bpkt, biv, AES_IV_LEN);
+            memcpy(bpkt + AES_IV_LEN, btg, AES_TAG_LEN);
+            memcpy(bpkt + AES_IV_LEN + AES_TAG_LEN, bct, bcl);
+            int bpkt_len = AES_IV_LEN + AES_TAG_LEN + (int)bcl;
+            char *b64 = malloc((bpkt_len + 2) / 3 * 4 + 4);
+            if (b64) {
+                base64_encode(bpkt, bpkt_len, b64, (bpkt_len + 2) / 3 * 4 + 4);
+                char *body = malloc(strlen(b64) + 256);
+                if (body) {
+                    snprintf(body, strlen(b64) + 256,
+                        "{\"deviceId\":\"%s\",\"topic\":\"esp32/status\","
+                        "\"payloadBase64\":\"%s\",\"crypto\":\"%s\"}",
+                        DEVICE_ID(), b64, crypto_get_mode() ? "sm4" : "aes");
+                    esp_http_client_config_t bcfg = {
+                        .url = sensor_url, .timeout_ms = 3000,
+                        .cert_pem = s_mqtt_ca_cert,
+                    };
+                    esp_http_client_handle_t bcli = esp_http_client_init(&bcfg);
+                    esp_http_client_set_method(bcli, HTTP_METHOD_POST);
+                    esp_http_client_set_header(bcli, "Content-Type", "application/json");
+                    esp_http_client_set_post_field(bcli, body, strlen(body));
+                    esp_http_client_perform(bcli);
+                    esp_http_client_cleanup(bcli);
+                    free(body);
+                }
+                free(b64);
+            }
+        }
+        ESP_LOGI(TAG_HTTP, "Boot sent: epoch=0 keySource=static");
+    }
     int poll_seq = 0;
 
     while (1) {

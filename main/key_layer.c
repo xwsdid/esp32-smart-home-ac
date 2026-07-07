@@ -290,3 +290,13 @@ bool key_layer_load_nvs(void)
     nvs_close(handle);
     return true;
 }
+
+void key_layer_reset_boot(void)
+{
+    g_key_epoch = 0;
+    s_keys.valid = false;
+    /* 回退到静态密钥, 让大禹重新发起 ECDH */
+    crypto_update_aes_key((uint8_t *)CRYPTO_AES_KEY);
+    crypto_update_sm4_key((uint8_t *)CRYPTO_SM4_KEY);
+    ESP_LOGI(TAG_KEY, "Boot reset: epoch=0 keySource=static");
+}
