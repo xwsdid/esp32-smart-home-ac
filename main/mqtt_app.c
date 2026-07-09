@@ -84,13 +84,20 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
             memcmp(ev->topic, key_topic, kt_len) == 0) {
 
             /* 过滤自己发出的公钥 (不处理自己的公钥) */
+            static uint8_t last_peer_key[KEY_PUBKEY_MAX_LEN];
+            static size_t  last_peer_len = 0;
             uint8_t our_pubkey[KEY_PUBKEY_MAX_LEN];
             size_t  our_len = 0;
             if (key_layer_get_pubkey(our_pubkey, &our_len) &&
                 ev->data_len == (int)our_len &&
                 memcmp(ev->data, our_pubkey, our_len) == 0) {
-                /* 自己的公钥, 跳过 */
                 ESP_LOGD(TAG_KEY, "跳过自己的公钥");
+                break;
+            }
+            /* 过滤重复的大禹公钥 */
+            if (ev->data_len == (int)last_peer_len &&
+                memcmp(ev->data, last_peer_key, last_peer_len) == 0) {
+                ESP_LOGD(TAG_KEY, "跳过重复的大禹公钥");
                 break;
             }
 
@@ -104,6 +111,9 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
             printf("\n");
 
             if (key_layer_negotiate((const uint8_t *)ev->data, ev->data_len)) {
+                /* 记录本次大禹公钥, 用于去重 */
+                memcpy(last_peer_key, ev->data, ev->data_len);
+                last_peer_len = ev->data_len;
                 const key_material_t *keys = key_layer_get_keys();
                 if (keys) {
                     int ep = key_layer_get_epoch();

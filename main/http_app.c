@@ -52,18 +52,14 @@ static void build_sensor_url(char *buf, size_t size) {
     snprintf(buf, size, "%s/api/http/sensor", g_pairing_config.http_url);
 }
 
-/* 通用 HTTP ACK 发送: POST 加密 ACK 到 /api/http/sensor */
-static void send_http_ack(const char *cmd, const char *val, int sq)
+/* 通用 HTTP ACK 发送: 接收完整明文 JSON, 加密后 POST 到 /api/http/sensor */
+static void send_http_ack_raw(const char *ack_json)
 {
-    char ack[128];
-    int ack_len = snprintf(ack, sizeof(ack),
-        "{\"type\":\"ack\",\"cmd\":\"%s\",\"ok\":true,"
-        "\"val\":\"%s\",\"seq\":%d}",
-        cmd, val, sq);
+    int ack_len = strlen(ack_json);
     uint8_t ack_iv[AES_IV_LEN], ack_ct[256], ack_tag[AES_TAG_LEN];
     size_t ack_ct_len = 0;
     esp_fill_random(ack_iv, sizeof(ack_iv));
-    if (!crypto_aes_encrypt((uint8_t *)ack, ack_len,
+    if (!crypto_aes_encrypt((uint8_t *)ack_json, ack_len,
                            ack_iv, sizeof(ack_iv),
                            ack_ct, &ack_ct_len,
                            ack_tag, sizeof(ack_tag))) return;
@@ -96,11 +92,20 @@ static void send_http_ack(const char *cmd, const char *val, int sq)
     esp_http_client_set_header(ack_cli, "Content-Type", "application/json");
     esp_http_client_set_post_field(ack_cli, body, body_len);
     esp_err_t ack_err = esp_http_client_perform(ack_cli);
-    ESP_LOGI(TAG_HTTP, "crypto ACK POST %s (status=%d)",
+    ESP_LOGI(TAG_HTTP, "HTTP ACK POST %s (status=%d)",
              ack_err == ESP_OK ? "OK" : "FAIL",
              ack_err == ESP_OK ? esp_http_client_get_status_code(ack_cli) : 0);
     esp_http_client_cleanup(ack_cli);
     free(body);
+}
+
+static void send_http_ack(const char *cmd, const char *val, int sq)
+{
+    char ack[128];
+    snprintf(ack, sizeof(ack),
+        "{\"type\":\"ack\",\"cmd\":\"%s\",\"ok\":true,"
+        "\"val\":\"%s\",\"seq\":%d}", cmd, val, sq);
+    send_http_ack_raw(ack);
 }
 
 static void process_cmd(const char *plain) {
@@ -140,6 +145,15 @@ static void process_cmd(const char *plain) {
                 s_sys_data.led_lock.last_seq=sq;
                 xSemaphoreGive(s_sys_mutex);
             }
+            /* HTTP LED ACK */
+            char ack[160];
+            snprintf(ack, sizeof(ack),
+                "{\"type\":\"ack\",\"cmd\":\"led\",\"val\":%d,"
+                "\"ok\":true,\"source\":\"esp32\","
+                "\"appliedSource\":\"dayu\",\"priority\":%d,"
+                "\"lockMs\":%d,\"seq\":%d}",
+                v, pr, lm, sq);
+            send_http_ack_raw(ack);
         }
     }
     else if (strstr(plain, "\"cmd\":\"door\"")) {
@@ -153,6 +167,13 @@ static void process_cmd(const char *plain) {
                 s_sys_data.door_lock.last_seq=sq;
                 xSemaphoreGive(s_sys_mutex);
             }
+            /* HTTP Door ACK */
+            char ack[128];
+            snprintf(ack, sizeof(ack),
+                "{\"type\":\"ack\",\"cmd\":\"door\",\"ok\":true,"
+                "\"val\":%d,\"locked\":%s,\"source\":\"esp32\",\"seq\":%d}",
+                v, v ? "false" : "true", sq);
+            send_http_ack_raw(ack);
         }
     }
 }
