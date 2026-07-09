@@ -177,6 +177,43 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
 
                 /* ---- 解析大禹指令 ---- */
 
+                /* 0a. 密钥重发公钥: {"cmd":"key","action":"pub",...} */
+                if (strstr((char *)rx_plain, "\"cmd\":\"key\"") &&
+                    strstr((char *)rx_plain, "\"action\":\"pub\"")) {
+                    ESP_LOGI(TAG_KEY, "收到 key/pub 请求, 重新发布公钥");
+                    uint8_t pubkey[KEY_PUBKEY_MAX_LEN];
+                    size_t  pubkey_len = 0;
+                    if (key_layer_get_pubkey(pubkey, &pubkey_len)) {
+                        char key_topic[64];
+                        snprintf(key_topic, sizeof(key_topic), "%s/%s",
+                                 KEY_MQTT_TOPIC_PREFIX, DEVICE_ID());
+                        esp_mqtt_client_publish(s_mqtt_client, key_topic,
+                            (char *)pubkey, pubkey_len, 1, 0);
+                        ESP_LOGI(TAG_KEY, "已重新发布公钥 (%d 字节)", pubkey_len);
+                        /* ACK: 公钥已发布, 不切 dynamic */
+                        char kack[128]; int sq = 0;
+                        char *sp = strstr((char *)rx_plain, "\"seq\":");
+                        if (sp) sq = atoi(sp + 6);
+                        int klen = snprintf(kack, sizeof(kack),
+                            "{\"type\":\"ack\",\"cmd\":\"key\",\"ok\":true,"
+                            "\"action\":\"pub\",\"deviceId\":\"%s\",\"seq\":%d}",
+                            DEVICE_ID(), sq);
+                        uint8_t kiv[AES_IV_LEN], kct[256], ktg[AES_TAG_LEN];
+                        size_t kcl = 0;
+                        esp_fill_random(kiv, sizeof(kiv));
+                        if (crypto_aes_encrypt((uint8_t *)kack, klen,
+                                               kiv, sizeof(kiv),
+                                               kct, &kcl, ktg, sizeof(ktg))) {
+                            uint8_t kpkt[400];
+                            memcpy(kpkt, kiv, AES_IV_LEN);
+                            memcpy(kpkt + AES_IV_LEN, ktg, AES_TAG_LEN);
+                            memcpy(kpkt + AES_IV_LEN + AES_TAG_LEN, kct, kcl);
+                            esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
+                                (char *)kpkt, AES_IV_LEN+AES_TAG_LEN+(int)kcl, 1, 0);
+                        }
+                    }
+                }
+
                 /* 0. 协议切换指令: {"cmd":"proto","val":"mqtt/http"} */
                 if (strstr((char *)rx_plain, "\"cmd\":\"proto\"")) {
                     if (strstr((char *)rx_plain, "\"val\":\"http\""))
@@ -417,7 +454,23 @@ void mqtt_task(void *pvParameters)
 
     /* ---- 4. 主循环: 定时发布传感器数据 + 密钥轮换 ---- */
     TickType_t last_rotate_tick = xTaskGetTickCount();
+    bool mqtt_idle = false;
     while (1) {
+        /* HTTP 模式: 断开 MQTT, 休眠等待切回 */
+        if (g_proto_mode == PROTO_MODE_HTTP_ONLY) {
+            if (!mqtt_idle) {
+                ESP_LOGI(TAG_MQTT, "HTTP模式, MQTT 暂停");
+                mqtt_idle = true;
+            }
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
+        if (mqtt_idle) {
+            ESP_LOGI(TAG_MQTT, "MQTT模式, 恢复连接");
+            mqtt_idle = false;
+            esp_mqtt_client_reconnect(s_mqtt_client);
+        }
+
 #if KEY_EXCHANGE_ENABLE
         /* 定时密钥轮换 (每30分钟重新ECDH协商) */
         if (xTaskGetTickCount() - last_rotate_tick >=
@@ -514,6 +567,14 @@ void mqtt_task(void *pvParameters)
             memcpy(publish_buf + AES_IV_LEN,       auth_tag,   AES_TAG_LEN);
             memcpy(publish_buf + AES_IV_LEN + AES_TAG_LEN, ciphertext, cipher_len);
             publish_len = AES_IV_LEN + AES_TAG_LEN + cipher_len;
+            /* 调试: 打印加密key来源 */
+            ESP_LOGI(TAG_MQTT, "SEND crypto=%s epoch=%d keySrc=%s",
+                     crypto_get_mode() ? "SM4" : "AES",
+                     key_layer_get_epoch(),
+                     key_layer_get_epoch() > 0 ? "dynamic" : "static");
+            ESP_LOGI(TAG_MQTT, "SEND iv=%02X%02X.. tag=%02X%02X.. ct=%02X%02X.. json=%s",
+                     iv[0], iv[1], auth_tag[0], auth_tag[1],
+                     ciphertext[0], ciphertext[1], json_buf);
         } else {
             ESP_LOGW(TAG_MQTT, "AES 加密失败, 跳过本次上报");
             vTaskDelay(pdMS_TO_TICKS(SENSOR_READ_INTERVAL_MS));
