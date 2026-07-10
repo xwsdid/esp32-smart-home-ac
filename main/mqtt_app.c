@@ -4,6 +4,8 @@
 
 /* ======================== MQTT 事件回调 ======================== */
 
+static bool mqtt_connected = false;
+
 void mqtt_event_handler(void *arg, esp_event_base_t base,
                                int32_t event_id, void *event_data)
 {
@@ -11,6 +13,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
 
     switch ((esp_mqtt_event_id_t)event_id) {
     case MQTT_EVENT_CONNECTED:
+        mqtt_connected = true;
         ESP_LOGI(TAG_MQTT, "已连接到 Broker (%s)",
                  MQTT_USE_TLS() ? "TLS 加密" : "明文");
         /* 订阅大禹下发指令的 topic */
@@ -67,6 +70,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
         break;
 
     case MQTT_EVENT_DISCONNECTED:
+        mqtt_connected = false;
         ESP_LOGW(TAG_MQTT, "与 Broker 断开连接, 将自动重连");
         break;
 
@@ -586,7 +590,8 @@ void mqtt_task(void *pvParameters)
         publish_len = json_len;
 #endif
 
-        if (s_mqtt_client != NULL && g_proto_mode != PROTO_MODE_HTTP_ONLY) {
+        if (s_mqtt_client != NULL && g_proto_mode != PROTO_MODE_HTTP_ONLY &&
+            mqtt_connected) {
             int ret = esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
                                               (char *)publish_buf, publish_len,
                                               0, 0);  /* QoS 0, 对齐大禹 */
