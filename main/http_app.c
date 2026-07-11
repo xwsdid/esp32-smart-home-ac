@@ -210,6 +210,101 @@ static void process_cmd(const char *plain)
             target.swing ? "true" : "false", seq);
         send_http_ack_raw(ack);
     }
+
+    /* ---- IR 学习/发送/管理指令 ---- */
+    else if (strstr(plain, "\"cmd\":\"ir\"")) {
+        char *akp = strstr(plain, "\"action\":\"");
+        char *ikp = strstr(plain, "\"index\":");
+        int idx = ikp ? atoi(ikp + 8) : -1;
+        int seq = 0;
+        char *sq = strstr(plain, "\"seq\":");
+        if (sq) seq = atoi(sq + 6);
+
+        if (akp) {
+            char action[16] = {0};
+            strncpy(action, akp + 9, sizeof(action) - 1);
+            char *eq = strchr(action, '"');
+            if (eq) *eq = '\0';
+
+            /* learn — HTTP 任务中阻塞执行 (不影响 MQTT) */
+            if (strcmp(action, "learn") == 0 && idx >= 0 && idx <= 6) {
+                ESP_LOGI(TAG_HTTP, "IR learn idx=%d (%s)...", idx, ac_key_names[idx]);
+                if (ir_enter_learn((uint8_t)idx) != 0) {
+                    char ack[128]; snprintf(ack, sizeof(ack),
+                        "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"learn\","
+                        "\"ok\":false,\"index\":%d,\"msg\":\"enter failed\",\"seq\":%d}", idx, seq);
+                    send_http_ack_raw(ack);
+                } else {
+                    ir_report_t report;
+                    int ret = ir_wait_learn_report(&report, 65000);
+                    if (ret == 0 && report.flag == IR_REPORT_LEARN_OK && report.status == 0) {
+                        char ack[128]; snprintf(ack, sizeof(ack),
+                            "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"learn\","
+                            "\"ok\":true,\"index\":%d,\"keyName\":\"%s\",\"msg\":\"learned\",\"seq\":%d}",
+                            idx, ac_key_names[idx], seq);
+                        send_http_ack_raw(ack);
+                    } else {
+                        ir_exit_learn();
+                        char ack[128]; snprintf(ack, sizeof(ack),
+                            "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"learn\","
+                            "\"ok\":false,\"index\":%d,\"msg\":\"timeout\",\"seq\":%d}", idx, seq);
+                        send_http_ack_raw(ack);
+                    }
+                }
+            }
+            /* send */
+            else if (strcmp(action, "send") == 0 && idx >= 0 && idx <= 6) {
+                int ret = ir_send_stored_code((uint8_t)idx);
+                char ack[128]; snprintf(ack, sizeof(ack),
+                    "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"send\","
+                    "\"ok\":%s,\"index\":%d,\"keyName\":\"%s\",\"seq\":%d}",
+                    ret == 0 ? "true" : "false", idx, ac_key_names[idx], seq);
+                send_http_ack_raw(ack);
+            }
+            /* read */
+            else if (strcmp(action, "read") == 0 && idx >= 0 && idx <= 6) {
+                uint8_t code[512]; uint16_t clen = 0;
+                if (ir_read_code((uint8_t)idx, code, sizeof(code), &clen) == 0 && clen > 0) {
+                    char hex[128], *hp = hex;
+                    for (uint16_t i = 0; i < clen && i < 32; i++)
+                        hp += snprintf(hp, 3, "%02X", code[i]);
+                    if (clen > 32) { *hp++ = '.'; *hp++ = '.'; *hp = '\0'; }
+                    char ack[256]; snprintf(ack, sizeof(ack),
+                        "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"read\","
+                        "\"ok\":true,\"index\":%d,\"len\":%d,\"hex\":\"%s\",\"seq\":%d}",
+                        idx, clen, hex, seq);
+                    send_http_ack_raw(ack);
+                } else {
+                    char ack[128]; snprintf(ack, sizeof(ack),
+                        "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"read\","
+                        "\"ok\":false,\"index\":%d,\"msg\":\"empty\",\"seq\":%d}", idx, seq);
+                    send_http_ack_raw(ack);
+                }
+            }
+            /* exit / format / reset */
+            else if (strcmp(action, "exit") == 0) {
+                int ret = ir_exit_learn();
+                char ack[128]; snprintf(ack, sizeof(ack),
+                    "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"exit\",\"ok\":%s,\"seq\":%d}",
+                    ret == 0 ? "true" : "false", seq);
+                send_http_ack_raw(ack);
+            }
+            else if (strcmp(action, "format") == 0) {
+                int ret = ir_format();
+                char ack[128]; snprintf(ack, sizeof(ack),
+                    "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"format\",\"ok\":%s,\"seq\":%d}",
+                    ret == 0 ? "true" : "false", seq);
+                send_http_ack_raw(ack);
+            }
+            else if (strcmp(action, "reset") == 0) {
+                int ret = ir_reset();
+                char ack[128]; snprintf(ack, sizeof(ack),
+                    "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"reset\",\"ok\":%s,\"seq\":%d}",
+                    ret == 0 ? "true" : "false", seq);
+                send_http_ack_raw(ack);
+            }
+        }
+    }
 }
 
 /* ======================== HTTP 任务 ======================== */

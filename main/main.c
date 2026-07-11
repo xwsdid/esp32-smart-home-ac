@@ -179,6 +179,21 @@ void app_main(void)
         if (ir_get_addr(&addr) == 0) {
             ESP_LOGI("SYS", "模块地址=%02X, 通信正常", addr);
         }
+        /* 检查哪些按键已学习 */
+        int learned = 0, total = 0;
+        for (int i = 0; i <= 6; i++) {
+            total++;
+            uint8_t code[32]; uint16_t clen = 0;
+            if (ir_read_code((uint8_t)i, code, sizeof(code), &clen) == 0 && clen > 0)
+                learned++;
+        }
+        if (learned < total) {
+            ESP_LOGW("SYS", "红外编码: %d/%d 已学习, 请通过 MQTT 发送 learn 指令学习遥控器", learned, total);
+            ESP_LOGW("SYS", "例: {\"cmd\":\"ir\",\"action\":\"learn\",\"index\":0}");
+            ESP_LOGW("SYS", "或: {\"cmd\":\"ir\",\"action\":\"learn-all\"}");
+        } else {
+            ESP_LOGI("SYS", "红外编码: 全部 %d 个已学习, 可以控制空调", learned);
+        }
     } else {
         ESP_LOGE("SYS", "红外模块初始化失败! 检查接线");
     }

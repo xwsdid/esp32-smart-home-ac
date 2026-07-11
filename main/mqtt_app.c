@@ -7,6 +7,28 @@
 /* 前置声明 (定义在 main.c) */
 extern void ac_apply_state(const ac_state_t *target);
 
+/* ======================== IR 学习状态 (MQTT task 中非阻塞执行) ======================== */
+static int g_learn_pending = -1;   /* -1=无, 0~6=待学习索引 */
+static bool g_learn_all = false;   /* true=learn-all 批量模式, 自动续学下一个 */
+static int g_learn_seq = 0;        /* 待回复的 seq */
+
+/* ======================== 加密 ACK 快捷发布 ======================== */
+static void mqtt_publish_encrypted(const char *json, int json_len, int qos)
+{
+    uint8_t aiv[AES_IV_LEN], act[400], atg[AES_TAG_LEN];
+    size_t acl = 0;
+    esp_fill_random(aiv, sizeof(aiv));
+    if (crypto_aes_encrypt((uint8_t *)json, json_len, aiv, sizeof(aiv),
+                           act, &acl, atg, sizeof(atg))) {
+        uint8_t apkt[512];
+        memcpy(apkt, aiv, AES_IV_LEN);
+        memcpy(apkt + AES_IV_LEN, atg, AES_TAG_LEN);
+        memcpy(apkt + AES_IV_LEN + AES_TAG_LEN, act, acl);
+        esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
+            (char *)apkt, AES_IV_LEN + AES_TAG_LEN + (int)acl, qos, 0);
+    }
+}
+
 /* ======================== MQTT 事件回调 ======================== */
 
 static bool mqtt_connected = false;
@@ -363,7 +385,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                     }
                 }
 
-                /* ======== IR 学习/发送指令 (调试用) ======== */
+                /* ======== IR 学习/发送/管理指令 ======== */
                 else if (strstr((char *)rx_plain, "\"cmd\":\"ir\"")) {
                     char *akp = strstr((char *)rx_plain, "\"action\":\"");
                     char *ikp = strstr((char *)rx_plain, "\"index\":");
@@ -372,30 +394,137 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                     char *sq = strstr((char *)rx_plain, "\"seq\":");
                     if (sq) seq = atoi(sq + 6);
 
-                    if (akp && strncmp(akp + 9, "send", 4) == 0 && idx >= 0 && idx <= 6) {
-                        /* 远程触发红外发送 (调试/运维) */
-                        if (ir_send_stored_code((uint8_t)idx) == 0) {
-                            ESP_LOGI(TAG_MQTT, "IR send idx=%d OK", idx);
-                        } else {
-                            ESP_LOGW(TAG_MQTT, "IR send idx=%d FAIL", idx);
-                        }
-                    }
+                    if (akp) {
+                        char action[16] = {0};
+                        strncpy(action, akp + 9, sizeof(action) - 1);
+                        char *eq = strchr(action, '"');
+                        if (eq) *eq = '\0';
 
-                    char ack[128];
-                    int alen = snprintf(ack, sizeof(ack),
-                        "{\"type\":\"ack\",\"cmd\":\"ir\",\"ok\":true,\"seq\":%d}", seq);
-                    /* 简单回复 (不加密也行, 但统一加密) */
-                    uint8_t aiv[AES_IV_LEN], act[256], atg[AES_TAG_LEN];
-                    size_t acl = 0;
-                    esp_fill_random(aiv, sizeof(aiv));
-                    if (crypto_aes_encrypt((uint8_t *)ack, alen, aiv, sizeof(aiv),
-                                           act, &acl, atg, sizeof(atg))) {
-                        uint8_t apkt[400];
-                        memcpy(apkt, aiv, AES_IV_LEN);
-                        memcpy(apkt + AES_IV_LEN, atg, AES_TAG_LEN);
-                        memcpy(apkt + AES_IV_LEN + AES_TAG_LEN, act, acl);
-                        esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
-                            (char *)apkt, AES_IV_LEN+AES_TAG_LEN+(int)acl, 1, 0);
+                        /* ---- learn: 标记待学习 (mqtt_task 主循环中非阻塞执行) ---- */
+                        if (strcmp(action, "learn") == 0 && idx >= 0 && idx <= 6) {
+                            if (g_learn_pending >= 0) {
+                                char ack[128];
+                                int alen = snprintf(ack, sizeof(ack),
+                                    "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"learn\","
+                                    "\"ok\":false,\"msg\":\"busy\",\"seq\":%d}", seq);
+                                mqtt_publish_encrypted(ack, alen, 1);
+                            } else {
+                                g_learn_pending = idx;
+                                g_learn_all = false;
+                                g_learn_seq = seq;
+                                char ack[128];
+                                int alen = snprintf(ack, sizeof(ack),
+                                    "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"learn\","
+                                    "\"ok\":true,\"index\":%d,\"msg\":\"learning, 60s timeout\","
+                                    "\"keyName\":\"%s\",\"seq\":%d}",
+                                    idx, ac_key_names[idx], seq);
+                                mqtt_publish_encrypted(ack, alen, 1);
+                                ESP_LOGI(TAG_MQTT, "IR learn idx=%d (%s) 已入队", idx, ac_key_names[idx]);
+                            }
+                        }
+                        /* ---- learn-all: 批量入队 ---- */
+                        else if (strcmp(action, "learn-all") == 0) {
+                            if (g_learn_pending >= 0) {
+                                char ack[128];
+                                int alen = snprintf(ack, sizeof(ack),
+                                    "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"learn-all\","
+                                    "\"ok\":false,\"msg\":\"busy\",\"seq\":%d}", seq);
+                                mqtt_publish_encrypted(ack, alen, 1);
+                            } else {
+                                g_learn_pending = 0;
+                                g_learn_all = true;
+                                g_learn_seq = seq;
+                                char ack[128];
+                                int alen = snprintf(ack, sizeof(ack),
+                                    "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"learn-all\","
+                                    "\"ok\":true,\"msg\":\"learning 0~6, ~7min\",\"seq\":%d}", seq);
+                                mqtt_publish_encrypted(ack, alen, 1);
+                                ESP_LOGI(TAG_MQTT, "IR learn-all 已入队");
+                            }
+                        }
+                        /* ---- exit: 退出学习模式 ---- */
+                        else if (strcmp(action, "exit") == 0) {
+                            g_learn_pending = -1;
+                            g_learn_all = false;
+                            if (ir_exit_learn() == 0) {
+                                char ack[128];
+                                int alen = snprintf(ack, sizeof(ack),
+                                    "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"exit\","
+                                    "\"ok\":true,\"seq\":%d}", seq);
+                                mqtt_publish_encrypted(ack, alen, 1);
+                            } else {
+                                char ack[128];
+                                int alen = snprintf(ack, sizeof(ack),
+                                    "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"exit\","
+                                    "\"ok\":false,\"msg\":\"not in learn mode\",\"seq\":%d}", seq);
+                                mqtt_publish_encrypted(ack, alen, 1);
+                            }
+                        }
+                        /* ---- send: 发送已学编码 ---- */
+                        else if (strcmp(action, "send") == 0 && idx >= 0 && idx <= 6) {
+                            int ret = ir_send_stored_code((uint8_t)idx);
+                            char ack[128];
+                            int alen = snprintf(ack, sizeof(ack),
+                                "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"send\","
+                                "\"ok\":%s,\"index\":%d,\"keyName\":\"%s\",\"seq\":%d}",
+                                ret == 0 ? "true" : "false", idx, ac_key_names[idx], seq);
+                            mqtt_publish_encrypted(ack, alen, 1);
+                            ESP_LOGI(TAG_MQTT, "IR send idx=%d (%s) %s", idx, ac_key_names[idx],
+                                     ret == 0 ? "OK" : "FAIL");
+                        }
+                        /* ---- read: 读取已学编码 (返回hex摘要) ---- */
+                        else if (strcmp(action, "read") == 0 && idx >= 0 && idx <= 6) {
+                            uint8_t code[512];
+                            uint16_t clen = 0;
+                            if (ir_read_code((uint8_t)idx, code, sizeof(code), &clen) == 0 && clen > 0) {
+                                char hex[128], *hp = hex;
+                                for (uint16_t i = 0; i < clen && i < 32; i++)
+                                    hp += snprintf(hp, 3, "%02X", code[i]);
+                                if (clen > 32) { *hp++ = '.'; *hp++ = '.'; *hp = '\0'; }
+                                else *hp = '\0';
+                                char ack[256];
+                                int alen = snprintf(ack, sizeof(ack),
+                                    "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"read\","
+                                    "\"ok\":true,\"index\":%d,\"len\":%d,\"hex\":\"%s\",\"seq\":%d}",
+                                    idx, clen, hex, seq);
+                                mqtt_publish_encrypted(ack, alen, 1);
+                                ESP_LOGI(TAG_MQTT, "IR read idx=%d len=%d", idx, clen);
+                            } else {
+                                char ack[128];
+                                int alen = snprintf(ack, sizeof(ack),
+                                    "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"read\","
+                                    "\"ok\":false,\"index\":%d,\"msg\":\"empty\",\"seq\":%d}",
+                                    idx, seq);
+                                mqtt_publish_encrypted(ack, alen, 1);
+                            }
+                        }
+                        /* ---- format: 清除所有编码 ---- */
+                        else if (strcmp(action, "format") == 0) {
+                            int ret = ir_format();
+                            char ack[128];
+                            int alen = snprintf(ack, sizeof(ack),
+                                "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"format\","
+                                "\"ok\":%s,\"seq\":%d}",
+                                ret == 0 ? "true" : "false", seq);
+                            mqtt_publish_encrypted(ack, alen, 1);
+                        }
+                        /* ---- reset: 复位模块 ---- */
+                        else if (strcmp(action, "reset") == 0) {
+                            int ret = ir_reset();
+                            char ack[128];
+                            int alen = snprintf(ack, sizeof(ack),
+                                "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"reset\","
+                                "\"ok\":%s,\"seq\":%d}",
+                                ret == 0 ? "true" : "false", seq);
+                            mqtt_publish_encrypted(ack, alen, 1);
+                        }
+                        else {
+                            char ack[128];
+                            int alen = snprintf(ack, sizeof(ack),
+                                "{\"type\":\"ack\",\"cmd\":\"ir\",\"ok\":false,"
+                                "\"msg\":\"unknown action\",\"seq\":%d}", seq);
+                            mqtt_publish_encrypted(ack, alen, 1);
+                        }
                     }
                 }
             } else {
@@ -483,6 +612,60 @@ void mqtt_task(void *pvParameters)
             last_rotate_tick = xTaskGetTickCount();
         }
 #endif
+
+        /* ---- IR 学习状态机 (非阻塞, learn / learn-all) ---- */
+        if (g_learn_pending >= 0 && g_learn_pending <= 6) {
+            int idx = g_learn_pending;
+            ESP_LOGI(TAG_MQTT, "开始 IR learn idx=%d (%s)...", idx, ac_key_names[idx]);
+
+            /* 进入学习模式 */
+            if (ir_enter_learn((uint8_t)idx) != 0) {
+                ESP_LOGE(TAG_MQTT, "IR enter learn failed idx=%d", idx);
+                char ack[128];
+                int alen = snprintf(ack, sizeof(ack),
+                    "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"learn\","
+                    "\"ok\":false,\"index\":%d,\"msg\":\"enter learn failed\",\"seq\":%d}",
+                    idx, g_learn_seq);
+                mqtt_publish_encrypted(ack, alen, 1);
+                g_learn_pending = -1;
+            } else {
+                /* 等待学习结果 (阻塞, 最多 65 秒) */
+                ir_report_t report;
+                int ret = ir_wait_learn_report(&report, 65000);
+
+                if (ret == 0 && report.flag == IR_REPORT_LEARN_OK && report.status == 0) {
+                    ESP_LOGI(TAG_MQTT, "IR learn idx=%d (%s) SUCCESS", idx, ac_key_names[idx]);
+                    char ack[128];
+                    int alen = snprintf(ack, sizeof(ack),
+                        "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"learn\","
+                        "\"ok\":true,\"index\":%d,\"keyName\":\"%s\","
+                        "\"msg\":\"learned\",\"seq\":%d}",
+                        idx, ac_key_names[idx], g_learn_seq);
+                    mqtt_publish_encrypted(ack, alen, 1);
+                } else {
+                    ir_exit_learn();
+                    ESP_LOGW(TAG_MQTT, "IR learn idx=%d TIMEOUT/FAIL", idx);
+                    char ack[128];
+                    int alen = snprintf(ack, sizeof(ack),
+                        "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"learn\","
+                        "\"ok\":false,\"index\":%d,\"keyName\":\"%s\","
+                        "\"msg\":\"timeout\",\"seq\":%d}",
+                        idx, ac_key_names[idx], g_learn_seq);
+                    mqtt_publish_encrypted(ack, alen, 1);
+                }
+
+                /* learn-all 模式: 自动续学下一个索引 */
+                if (g_learn_all && g_learn_pending >= 0 && g_learn_pending < 6) {
+                    g_learn_pending++;
+                } else {
+                    if (g_learn_all && g_learn_pending >= 6) {
+                        ESP_LOGI(TAG_MQTT, "IR learn-all 全部完成 (0~6)");
+                    }
+                    g_learn_pending = -1;
+                    g_learn_all = false;
+                }
+            }
+        }
 
         /* ---- 读取 AC 状态 ---- */
         ac_state_t cur;
