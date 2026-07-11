@@ -139,10 +139,10 @@ extern esp_mqtt_client_handle_t s_mqtt_client;
 extern SemaphoreHandle_t s_sys_mutex;
 
 /* ======================== 任务配置 ======================== */
-#define MQTT_TASK_STACK_SIZE      6144
+#define MQTT_TASK_STACK_SIZE      10240
 #define MQTT_TASK_PRIORITY        4
 #if PROTO_ENABLE_HTTP
-#define HTTP_TASK_STACK_SIZE      6144
+#define HTTP_TASK_STACK_SIZE      10240
 #define HTTP_TASK_PRIORITY        3
 #endif
 #define TASK_LOOP_INTERVAL_MS     1000   /* 主循环间隔 (ms) */
