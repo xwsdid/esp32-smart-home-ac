@@ -43,9 +43,11 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
         mqtt_connected = true;
         ESP_LOGI(TAG_MQTT, "已连接到 Broker (%s)",
                  MQTT_USE_TLS() ? "TLS 加密" : "明文");
-        /* 订阅大禹下发指令的 topic */
+        /* 订阅指令 topic (大禹下发通用指令 + AC指令) */
         esp_mqtt_client_subscribe(s_mqtt_client, MQTT_TOPIC_SUB, 0);
-        ESP_LOGI(TAG_MQTT, "已订阅 topic: %s", MQTT_TOPIC_SUB);
+        ESP_LOGI(TAG_MQTT, "已订阅: %s", MQTT_TOPIC_SUB);
+        esp_mqtt_client_subscribe(s_mqtt_client, MQTT_TOPIC_PUB, 0);
+        ESP_LOGI(TAG_MQTT, "已订阅: %s", MQTT_TOPIC_PUB);
 
         /* Boot 通知 */
         {
@@ -198,6 +200,12 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                                          rx_plain, &rx_plain_len)) {
                 rx_plain[rx_plain_len] = '\0';
                 ESP_LOGI(TAG_MQTT, "解密成功! 明文: %s", rx_plain);
+
+                /* 跳过自己发出的ACK (订阅esp32/ac后会收到自己的ACK) */
+                if (strstr((char *)rx_plain, "\"type\":\"ack\"") != NULL) {
+                    ESP_LOGD(TAG_MQTT, "跳过自己的ACK");
+                    break;
+                }
 
                 /* ======== 密钥重发公钥 ======== */
                 if (strstr((char *)rx_plain, "\"cmd\":\"key\"") &&
