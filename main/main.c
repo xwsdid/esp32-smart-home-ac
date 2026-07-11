@@ -215,12 +215,18 @@ void app_main(void)
 
     /* 6. 任务 */
     ESP_LOGI("SYS", "--- 任务 ---");
-    ESP_LOGI("SYS", "SSID:%s 加密:%s TLS:%s MQTT:%s HTTP:%s",
-             g_pairing_config.wifi_ssid,
-             CRYPTO_ENABLE ? (crypto_get_mode() ? "SM4" : "AES") : "OFF",
-             MQTT_USE_TLS() ? "ON" : "OFF",
+    ESP_LOGI("SYS", "WiFi SSID : %s", g_pairing_config.wifi_ssid);
+    ESP_LOGI("SYS", "协议传输  : %s", g_pairing_config.transport);
+    ESP_LOGI("SYS", "MQTT      : %s (%s, TLS:%s)",
+             g_pairing_config.broker_url,
              PROTO_ENABLE_MQTT ? "ON" : "OFF",
-             PROTO_ENABLE_HTTP ? "ON" : "OFF");
+             MQTT_USE_TLS() ? "ON" : "OFF");
+    ESP_LOGI("SYS", "HTTP      : %s (%s, TLS:%s)",
+             g_pairing_config.http_url,
+             PROTO_ENABLE_HTTP ? "ON" : "OFF",
+             strncmp(g_pairing_config.http_url, "https", 5) == 0 ? "ON" : "OFF");
+    ESP_LOGI("SYS", "数据加密  : %s",
+             CRYPTO_ENABLE ? (crypto_get_mode() ? "SM4-GCM" : "AES-256-GCM") : "OFF");
 
     xTaskCreate(mqtt_task,      "mqtt",      MQTT_TASK_STACK_SIZE,
                 NULL, MQTT_TASK_PRIORITY, NULL);
