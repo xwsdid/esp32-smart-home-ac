@@ -1,24 +1,20 @@
 /**
  * @file  main.c
- * @brief ESP32 主程序 — 初始化 + 任务创建
+ * @brief ESP32 空调控制器主程序 — 初始化 + 任务创建
  */
 #include "main_config.h"
-#include "sensors.h"
 #include "wifi_app.h"
 #include "mqtt_app.h"
 #include "http_app.h"
-#include "actuator.h"
-
 
 /* ===== 全局变量定义 (extern 声明在 main_config.h) ===== */
 SemaphoreHandle_t s_sys_mutex = NULL;
-system_data_t s_sys_data = {0};
-i2c_master_bus_handle_t s_i2c_bus = NULL;
-i2c_master_dev_handle_t s_gy30_dev = NULL;
+SemaphoreHandle_t s_ac_mutex = NULL;
+ac_state_t s_ac_state = {0};
 esp_mqtt_client_handle_t s_mqtt_client = NULL;
 char s_broker_ip[32] = "192.168.3.5";
 int s_broker_port = 1883;
-int g_proto_mode = PROTO_MODE_MQTT_ONLY;  /* 默认仅MQTT */
+int g_proto_mode = PROTO_MODE_MQTT_ONLY;
 
 /* ======================== 调试串口输出 ======================== */
 
@@ -50,20 +46,104 @@ void dbg_uart_printf(const char *fmt, ...)
 #endif
 }
 
-/* ======================== 系统初始化汇总 ======================== */
+/* ======================== AC 状态初始化 ======================== */
 
-static void system_init(void)
+static void ac_state_init(void)
 {
-    /* 硬件外设 */
-    pir_gpio_init();
-    gy30_i2c_init();
-    led_gpio_init();
-    sht31_uart_init();
+    s_ac_state.power       = 0;
+    s_ac_state.target_temp = 26.0f;
+    s_ac_state.mode        = 0;  /* 制冷 */
+    s_ac_state.fan_speed   = 0;  /* 自动 */
+    s_ac_state.swing       = 0;  /* 关 */
+    s_ac_state.timestamp   = xTaskGetTickCount();
+}
 
-    /* 互斥锁 */
-    s_sys_mutex = xSemaphoreCreateMutex();
+/**
+ * @brief 发送单个红外按键 (带延迟)
+ */
+static void ac_send_key(ac_key_index_t key, int delay_ms)
+{
+    if (ir_send_stored_code((uint8_t)key) != 0) {
+        ESP_LOGW(TAG_IR, "发送 %s 失败 (未学习?)", ac_key_names[key]);
+    } else {
+        ESP_LOGI(TAG_IR, "已发送: %s", ac_key_names[key]);
+    }
+    if (delay_ms > 0) {
+        vTaskDelay(pdMS_TO_TICKS((uint32_t)delay_ms));
+    }
+}
 
-    ESP_LOGI("SYS", "========== ESP32 启动 ==========");
+/**
+ * @brief 根据目标状态翻译并发送红外码
+ *
+ * 基于当前 s_ac_state 和目标状态计算差异, 发送对应按键。
+ * 调用此函数前需持有 s_ac_mutex。
+ *
+ * @param target  目标空调状态
+ */
+void ac_apply_state(const ac_state_t *target)
+{
+    ac_state_t cur = s_ac_state;  /* 快照当前状态 */
+
+    /* ---- 电源 ---- */
+    if (target->power != cur.power) {
+        ac_send_key(AC_KEY_POWER, 500);
+        cur.power = target->power;
+        if (!target->power) {
+            /* 关机: 其他状态不发送, 直接更新并返回 */
+            memcpy(&s_ac_state, &cur, sizeof(cur));
+            s_ac_state.timestamp = xTaskGetTickCount();
+            return;
+        }
+    }
+
+    if (!target->power) {
+        /* 目标关机但当前已关机, 不做任何操作 */
+        memcpy(&s_ac_state, &cur, sizeof(cur));
+        return;
+    }
+
+    /* ---- 开机状态下的参数调整 ---- */
+
+    /* 模式切换 (循环按直到命中) */
+    if (target->mode != cur.mode) {
+        /* 最坏情况按 3 次 (4种模式循环) */
+        for (int i = 0; i < 3; i++) {
+            ac_send_key(AC_KEY_MODE, 300);
+            cur.mode = (cur.mode + 1) % 4;
+            if (cur.mode == target->mode) break;
+        }
+    }
+
+    /* 温度调整 */
+    if (target->target_temp != cur.target_temp) {
+        int diff = (int)(target->target_temp - cur.target_temp);
+        ac_key_index_t key = (diff > 0) ? AC_KEY_TEMP_UP : AC_KEY_TEMP_DN;
+        int steps = (diff > 0) ? diff : -diff;
+        for (int i = 0; i < steps; i++) {
+            ac_send_key(key, 300);
+        }
+        cur.target_temp = target->target_temp;
+    }
+
+    /* 风速 */
+    if (target->fan_speed != cur.fan_speed) {
+        for (int i = 0; i < 3; i++) {
+            ac_send_key(AC_KEY_FAN, 300);
+            cur.fan_speed = (cur.fan_speed + 1) % 4;
+            if (cur.fan_speed == target->fan_speed) break;
+        }
+    }
+
+    /* 摆风 */
+    if (target->swing != cur.swing) {
+        ac_send_key(AC_KEY_SWING, 300);
+        cur.swing = target->swing;
+    }
+
+    /* 保存新状态 */
+    cur.timestamp = xTaskGetTickCount();
+    memcpy(&s_ac_state, &cur, sizeof(cur));
 }
 
 /* ======================== 主函数 ======================== */
@@ -73,7 +153,7 @@ void app_main(void)
     /* 0. 串口配网 (上电最早: NVS加载 + 配网窗口监听大禹) */
     pairing_init();
 
-    /* 0b. 串口 debug (UART0 重配为 debug 输出) */
+    /* 0b. 串口 debug */
     dbg_uart_init();
 
     /* 0c. 根据配网配置设置初始协议模式和加密模式 */
@@ -83,14 +163,31 @@ void app_main(void)
         g_proto_mode = PROTO_MODE_MQTT_ONLY;
     crypto_set_mode(g_pairing_config.crypto_sm4);
 
-    /* 1. 硬件初始化 */
-    system_init();
+    /* 1. 互斥锁 */
+    s_sys_mutex = xSemaphoreCreateMutex();
+    s_ac_mutex  = xSemaphoreCreateMutex();
 
-    /* 2. WiFi */
+    /* 2. 空调状态初始化 */
+    ac_state_init();
+
+    /* 3. 红外模块初始化 */
+    ESP_LOGI("SYS", "--- 红外模块 ---");
+    if (ir_init(IR_TX_PIN, IR_RX_PIN, IR_BAUD_RATE)) {
+        ESP_LOGI("SYS", "红外模块 OK TX=%d RX=%d Baud=%d", IR_TX_PIN, IR_RX_PIN, IR_BAUD_RATE);
+        /* 验证模块通信 */
+        uint8_t addr = 0xFF;
+        if (ir_get_addr(&addr) == 0) {
+            ESP_LOGI("SYS", "模块地址=%02X, 通信正常", addr);
+        }
+    } else {
+        ESP_LOGE("SYS", "红外模块初始化失败! 检查接线");
+    }
+
+    /* 4. WiFi */
     ESP_LOGI("SYS", "--- WiFi ---");
     wifi_init_sta();
 
-    /* 3. 安全 */
+    /* 5. 安全 */
 #if KEY_EXCHANGE_ENABLE
     ESP_LOGI("SYS", "--- 安全 ---");
     if (key_layer_init()) {
@@ -98,11 +195,10 @@ void app_main(void)
     } else {
         ESP_LOGW("SYS", "ECDH+HKDF FAIL");
     }
-    /* Reset 后统一回退静态密钥, epoch=0, 等大禹重新 ECDH */
     key_layer_reset_boot();
 #endif
 
-    /* 4. 任务 */
+    /* 6. 任务 */
     ESP_LOGI("SYS", "--- 任务 ---");
     ESP_LOGI("SYS", "SSID:%s 加密:%s TLS:%s MQTT:%s HTTP:%s",
              g_pairing_config.wifi_ssid,
@@ -111,52 +207,12 @@ void app_main(void)
              PROTO_ENABLE_MQTT ? "ON" : "OFF",
              PROTO_ENABLE_HTTP ? "ON" : "OFF");
 
-    xTaskCreate(sensor_task,    "sensor",    SENSOR_TASK_STACK_SIZE,
-                NULL, SENSOR_TASK_PRIORITY, NULL);
-    xTaskCreate(actuator_task,  "actuator",  ACTUATOR_TASK_STACK_SIZE,
-                NULL, ACTUATOR_TASK_PRIORITY, NULL);
     xTaskCreate(mqtt_task,      "mqtt",      MQTT_TASK_STACK_SIZE,
                 NULL, MQTT_TASK_PRIORITY, NULL);
 #if PROTO_ENABLE_HTTP
     xTaskCreate(http_task,      "http",      HTTP_TASK_STACK_SIZE,
                 NULL, HTTP_TASK_PRIORITY, NULL);
 #endif
-
-    /* ---- 大禹测试向量验证 ---- */
-    {
-        extern void sm4_gcm_encrypt(const uint8_t*,const uint8_t*,size_t,const uint8_t*,uint8_t*,uint8_t*);
-        extern bool sm4_gcm_decrypt(const uint8_t*,const uint8_t*,size_t,const uint8_t*,const uint8_t*,uint8_t*);
-        uint8_t dk[16] = {0x01,0x23,0x45,0x67,0x89,0xAB,0xCD,0xEF,
-                           0xFE,0xDC,0xBA,0x98,0x76,0x54,0x32,0x10};
-        uint8_t div[12] = {0x24,0xa6,0x53,0xf7,0x22,0xbb,0x96,0x0e,0xbe,0x2a,0x0c,0xfb};
-        const char *dpt = "{\"cmd\":\"ac\",\"brand\":\"格力\",\"temp\":24,\"power\":true}";
-        int dpt_len = strlen(dpt);
-        uint8_t dct[64], dtag[16], dresult[64];
-        sm4_gcm_encrypt(dk, (uint8_t*)dpt, dpt_len, div, dct, dtag);
-        printf("\n=== DAYU VECTOR TEST ===\n");
-        printf("  PT=%d: %s\n", dpt_len, dpt);
-        printf("  Dayu TAG: 30e6ac6c8077948ac619ee3fbe888664\n");
-        printf("  Our  TAG: "); for(int i=0;i<16;i++) printf("%02x",dtag[i]); printf("\n");
-        printf("  Dayu CT:  a9e59c32fab1c1d373eb32c60a1de0e7b2e079f8...\n");
-        printf("  Our  CT:  "); for(int i=0;i<dpt_len;i++) printf("%02x",dct[i]); printf("\n");
-        bool d_ok = sm4_gcm_decrypt(dk, dct, dpt_len, div, dtag, dresult);
-        printf("  Self decrypt: %s\n", d_ok?"PASS":"FAIL");
-        if (d_ok) { dresult[dpt_len]=0; printf("  Result: %s\n", dresult); }
-        /* 用大禹的完整包解密 */
-        uint8_t d_full[] = {
-            0x24,0xa6,0x53,0xf7,0x22,0xbb,0x96,0x0e,0xbe,0x2a,0x0c,0xfb,
-            0x30,0xe6,0xac,0x6c,0x80,0x77,0x94,0x8a,0xc6,0x19,0xee,0x3f,0xbe,0x88,0x86,0x64,
-            0xa9,0xe5,0x9c,0x32,0xfa,0xb1,0xc1,0xd3,0x73,0xeb,0x32,0xc6,0x0a,0x1d,0xe0,0xe7,
-            0xb2,0xe0,0x79,0xf8,0xe4,0xb9,0x30,0x6a,0xb2,0xdd,0x65,0x2c,0x95,0x19,0xce,0x9c,
-            0xb0,0x83,0xb6,0xef,0xef,0x69,0x20,0xfe,0x49,0x82,0x39,0xec,0x44,0xf5,0x26,0xcf,
-            0xfd,0x8b,0x48,0xe3
-        };
-        uint8_t d_plain[80];
-        bool d2 = sm4_gcm_decrypt(dk, d_full+28, dpt_len, d_full, d_full+12, d_plain);
-        printf("  Dayu pkt decrypt: %s\n", d2?"PASS":"FAIL");
-        if (d2) { d_plain[dpt_len]=0; printf("  Result: %s\n", d_plain); }
-        printf("=== END VECTOR ===\n\n");
-    }
 
     ESP_LOGI("SYS", "========== 启动完成 ==========");
 }

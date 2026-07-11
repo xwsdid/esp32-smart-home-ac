@@ -1,6 +1,11 @@
+/**
+ * @file  mqtt_app.c
+ * @brief MQTT 通信任务 — AC 状态上报 + 指令解析 + 密钥协商
+ */
 #include "mqtt_app.h"
-#include "sensors.h"
-#include "actuator.h"
+
+/* 前置声明 (定义在 main.c) */
+extern void ac_apply_state(const ac_state_t *target);
 
 /* ======================== MQTT 事件回调 ======================== */
 
@@ -20,7 +25,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
         esp_mqtt_client_subscribe(s_mqtt_client, MQTT_TOPIC_SUB, 0);
         ESP_LOGI(TAG_MQTT, "已订阅 topic: %s", MQTT_TOPIC_SUB);
 
-        /* Boot 通知: 告知大禹 epoch=0, keySource=static */
+        /* Boot 通知 */
         {
             static bool boot_sent = false;
             if (!boot_sent) {
@@ -29,7 +34,8 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                 int blen = snprintf(boot, sizeof(boot),
                     "{\"type\":\"boot\",\"deviceId\":\"%s\","
                     "\"epoch\":0,\"keySource\":\"static\","
-                    "\"crypto\":\"%s\",\"transport\":\"mqtt\"}",
+                    "\"crypto\":\"%s\",\"transport\":\"mqtt\","
+                    "\"devType\":\"ac\"}",
                     DEVICE_ID(), crypto_get_mode() ? "sm4" : "aes");
                 uint8_t biv[AES_IV_LEN], bct[256], btg[AES_TAG_LEN];
                 size_t bcl = 0;
@@ -41,16 +47,16 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                     memcpy(bpkt, biv, AES_IV_LEN);
                     memcpy(bpkt + AES_IV_LEN, btg, AES_TAG_LEN);
                     memcpy(bpkt + AES_IV_LEN + AES_TAG_LEN, bct, bcl);
-                    esp_mqtt_client_publish(s_mqtt_client, "esp32/status",
+                    esp_mqtt_client_publish(s_mqtt_client, "esp32/ac",
                         (char *)bpkt,
                         AES_IV_LEN + AES_TAG_LEN + (int)bcl, 1, 0);
-                    ESP_LOGI(TAG_MQTT, "Boot sent: epoch=0 keySource=static");
+                    ESP_LOGI(TAG_MQTT, "Boot sent: epoch=0 keySource=static devType=ac");
                 }
             }
         }
 
 #if KEY_EXCHANGE_ENABLE
-        /* 订阅 + 发布密钥协商 topic: key/ecdh/pub/{deviceId} */
+        /* 订阅 + 发布密钥协商 topic */
         {
             char key_topic[64];
             snprintf(key_topic, sizeof(key_topic), "%s/%s",
@@ -78,7 +84,6 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
     {
 #if KEY_EXCHANGE_ENABLE
         /* ---- 密钥协商 topic ---- */
-        /* 检查是否为密钥协商 topic: key/ecdh/pub/{deviceId} */
         {
             char key_topic[64];
             snprintf(key_topic, sizeof(key_topic), "%s/%s",
@@ -87,7 +92,6 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
         if (ev->topic_len == kt_len &&
             memcmp(ev->topic, key_topic, kt_len) == 0) {
 
-            /* 过滤自己发出的公钥 (不处理自己的公钥) */
             static uint8_t last_peer_key[KEY_PUBKEY_MAX_LEN];
             static size_t  last_peer_len = 0;
             uint8_t our_pubkey[KEY_PUBKEY_MAX_LEN];
@@ -98,7 +102,6 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                 ESP_LOGD(TAG_KEY, "跳过自己的公钥");
                 break;
             }
-            /* 过滤重复的大禹公钥 */
             if (ev->data_len == (int)last_peer_len &&
                 memcmp(ev->data, last_peer_key, last_peer_len) == 0) {
                 ESP_LOGD(TAG_KEY, "跳过重复的大禹公钥");
@@ -106,8 +109,6 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
             }
 
             ESP_LOGI(TAG_KEY, "收到大禹公钥 (%d 字节), 开始协商...", ev->data_len);
-
-            /* 打印双方公钥 hex (复用上面已获取的 our_pubkey) */
             printf("  ESP32 公钥: ");
             for(int i=0;i<(int)our_len;i++)printf("%02X",our_pubkey[i]);
             printf("\n  大禹公钥: ");
@@ -115,7 +116,6 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
             printf("\n");
 
             if (key_layer_negotiate((const uint8_t *)ev->data, ev->data_len)) {
-                /* 记录本次大禹公钥, 用于去重 */
                 memcpy(last_peer_key, ev->data, ev->data_len);
                 last_peer_len = ev->data_len;
                 const key_material_t *keys = key_layer_get_keys();
@@ -123,7 +123,6 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                     int ep = key_layer_get_epoch();
                     ESP_LOGI(TAG_KEY, "密钥协商成功! epoch=%d", ep);
 
-                    /* 发 ACK 告知大禹新密钥已就绪 */
                     char kack[128];
                     int klen = snprintf(kack, sizeof(kack),
                         "{\"type\":\"ack\",\"cmd\":\"key\",\"ok\":true,"
@@ -154,7 +153,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
         } /* end key_topic scope */
 #endif
 
-        /* ---- 接收大禹发来的数据 (HTTP模式跳过, 走HTTP轮询) ---- */
+        /* ---- 接收大禹发来的指令 (HTTP模式跳过) ---- */
         if (g_proto_mode == PROTO_MODE_HTTP_ONLY) {
             break;
         }
@@ -162,7 +161,6 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                  ev->topic_len, ev->topic, ev->data_len);
 
 #if CRYPTO_ENABLE
-        /* 解包: [IV(12B)][AUTH_TAG(16B)][CIPHERTEXT(NB)] */
         if (ev->data_len >= AES_IV_LEN + AES_TAG_LEN + 1) {
             const uint8_t *rx_iv      = (const uint8_t *)ev->data;
             const uint8_t *rx_tag     = (const uint8_t *)ev->data + AES_IV_LEN;
@@ -179,9 +177,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                 rx_plain[rx_plain_len] = '\0';
                 ESP_LOGI(TAG_MQTT, "解密成功! 明文: %s", rx_plain);
 
-                /* ---- 解析大禹指令 ---- */
-
-                /* 0a. 密钥重发公钥: {"cmd":"key","action":"pub",...} */
+                /* ======== 密钥重发公钥 ======== */
                 if (strstr((char *)rx_plain, "\"cmd\":\"key\"") &&
                     strstr((char *)rx_plain, "\"action\":\"pub\"")) {
                     ESP_LOGI(TAG_KEY, "收到 key/pub 请求, 重新发布公钥");
@@ -194,7 +190,6 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                         esp_mqtt_client_publish(s_mqtt_client, key_topic,
                             (char *)pubkey, pubkey_len, 1, 0);
                         ESP_LOGI(TAG_KEY, "已重新发布公钥 (%d 字节)", pubkey_len);
-                        /* ACK: 公钥已发布, 不切 dynamic */
                         char kack[128]; int sq = 0;
                         char *sp = strstr((char *)rx_plain, "\"seq\":");
                         if (sp) sq = atoi(sp + 6);
@@ -218,7 +213,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                     }
                 }
 
-                /* 0. 协议切换指令: {"cmd":"proto","val":"mqtt/http"} */
+                /* ======== 协议切换 ======== */
                 if (strstr((char *)rx_plain, "\"cmd\":\"proto\"")) {
                     if (strstr((char *)rx_plain, "\"val\":\"http\""))
                         g_proto_mode = PROTO_MODE_HTTP_ONLY;
@@ -227,7 +222,6 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                     const char *pn = (g_proto_mode==PROTO_MODE_MQTT_ONLY)?"mqtt":"http";
                     ESP_LOGI(TAG_MQTT, "协议切换: %s", pn);
 
-                    /* 回复 ACK */
                     char ack[128];
                     int alen = snprintf(ack, sizeof(ack),
                         "{\"type\":\"ack\",\"cmd\":\"proto\",\"val\":\"%s\",\"ok\":true}", pn);
@@ -245,7 +239,8 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                         ESP_LOGI(TAG_MQTT, "Proto ACK: %s", pn);
                     }
                 }
-                /* 1. 加密算法切换指令: {"cmd":"crypto","val":"aes"} */
+
+                /* ======== 加密算法切换 ======== */
                 if (strstr((char *)rx_plain, "\"cmd\":\"crypto\"")) {
                     bool switch_to_sm4 = (strstr((char *)rx_plain, "\"val\":\"sm4\"") != NULL);
                     bool switch_to_aes = (strstr((char *)rx_plain, "\"val\":\"aes\"") != NULL);
@@ -255,11 +250,10 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                         ESP_LOGI(TAG_MQTT, "算法已切换为: %s",
                                  new_mode ? "SM4" : "AES");
 
-                        /* 用新算法加密回复 */
                         char ack[128];
                         int ack_len = snprintf(ack, sizeof(ack),
-                                               "{\"type\":\"ack\",\"msg\":\"switched to %s\"}",
-                                               new_mode ? "SM4" : "AES");
+                            "{\"type\":\"ack\",\"msg\":\"switched to %s\"}",
+                            new_mode ? "SM4" : "AES");
                         uint8_t ack_iv[AES_IV_LEN], ack_ct[256], ack_tag[AES_TAG_LEN];
                         size_t ack_ct_len = 0;
                         esp_fill_random(ack_iv, sizeof(ack_iv));
@@ -273,126 +267,139 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                             memcpy(ack_pkt + AES_IV_LEN + AES_TAG_LEN,
                                    ack_ct, ack_ct_len);
                             esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
-                                                    (char *)ack_pkt,
-                                                    AES_IV_LEN + AES_TAG_LEN + ack_ct_len,
-                                                    1, 0);
+                                (char *)ack_pkt,
+                                AES_IV_LEN + AES_TAG_LEN + ack_ct_len, 1, 0);
                             ESP_LOGI(TAG_MQTT, "已回复切换确认 [%s]", new_mode ? "SM4" : "AES");
                         }
                     }
                 }
-                /* 2. LED 控制指令 (带控制锁) */
-                else if (strstr((char *)rx_plain, "\"cmd\":\"led\"")) {
-                    int val = -1, priority = 10, lock_ms = 5000, seq = 0;
-                    /* 简单解析: 从 JSON 里提取字段 (不用完整 JSON parser) */
+
+                /* ======== AC 控制指令 ======== */
+                else if (strstr((char *)rx_plain, "\"cmd\":\"ac\"")) {
+                    ac_state_t target;
+                    memcpy(&target, &s_ac_state, sizeof(target)); /* 默认继承当前状态 */
+
+                    /* 解析字段 */
+                    char *pp = strstr((char *)rx_plain, "\"power\":");
+                    if (pp) target.power = (strstr(pp, "true") > pp && strstr(pp, "true") < pp + 20) ? 1 : 0;
+                    /* 更稳健的 power 解析 */
                     {
-                        char *p = (char *)rx_plain;
-                        char *vp = strstr(p, "\"val\":");
-                        if (vp) val = atoi(vp + 6);
-                        char *pp = strstr(p, "\"priority\":");
-                        if (pp) priority = atoi(pp + 11);
-                        char *lp = strstr(p, "\"lockMs\":");
-                        if (lp) lock_ms = atoi(lp + 9);
-                        char *sp = strstr(p, "\"seq\":");
-                        if (sp) seq = atoi(sp + 6);
+                        char *true_p  = pp ? strstr(pp, "true")  : NULL;
+                        char *false_p = pp ? strstr(pp, "false") : NULL;
+                        if (true_p && true_p < pp + 20) target.power = 1;
+                        else if (false_p && false_p < pp + 20) target.power = 0;
                     }
 
-                    if (val == 0 || val == 1) {
-                        /* 设置 LED */
-                        gpio_set_level(LED_GPIO, val ? LED_ON_LEVEL : (1 - LED_ON_LEVEL));
-                        ESP_LOGI(TAG_ACTUATOR, "大禹 LED 指令: %s (priority=%d, lock=%dms)",
-                                 val ? "开" : "关", priority, lock_ms);
+                    char *tp = strstr((char *)rx_plain, "\"temp\":");
+                    if (tp) target.target_temp = (float)atof(tp + 7);
 
-                        /* 更新系统数据 + 控制锁 */
-                        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-                            s_sys_data.led_cmd = (uint8_t)val;
-                            s_sys_data.led_on  = (uint8_t)val;
-                            /* 设置控制锁 */
-                            strncpy(s_sys_data.led_lock.owner, "dayu", 15);
-                            s_sys_data.led_lock.priority = priority;
-                            s_sys_data.led_lock.lock_until_ms =
-                                xTaskGetTickCount() + pdMS_TO_TICKS((uint32_t)lock_ms);
-                            s_sys_data.led_lock.last_seq = seq;
-                            xSemaphoreGive(s_sys_mutex);
-                        }
+                    char *mp = strstr((char *)rx_plain, "\"mode\":\"");
+                    if (mp) {
+                        mp += 7;
+                        if      (strncmp(mp, "cool", 4) == 0) target.mode = 0;
+                        else if (strncmp(mp, "heat", 4) == 0) target.mode = 1;
+                        else if (strncmp(mp, "fan",  3) == 0) target.mode = 2;
+                        else if (strncmp(mp, "dry",  3) == 0) target.mode = 3;
+                    }
 
-                        /* 发送 ACK */
-                        char ack[256];
-                        int ack_len = snprintf(ack, sizeof(ack),
-                            "{\"type\":\"ack\",\"cmd\":\"led\",\"val\":%d,"
-                            "\"ok\":true,\"source\":\"esp32\","
-                            "\"appliedSource\":\"dayu\",\"priority\":%d,"
-                            "\"lockMs\":%d,\"seq\":%d}",
-                            val, priority, lock_ms, seq);
-                        uint8_t ack_iv[AES_IV_LEN], ack_ct[300], ack_tag[AES_TAG_LEN];
-                        size_t ack_ct_len = 0;
-                        esp_fill_random(ack_iv, sizeof(ack_iv));
-                        if (crypto_aes_encrypt((uint8_t *)ack, ack_len,
-                                               ack_iv, sizeof(ack_iv),
-                                               ack_ct, &ack_ct_len,
-                                               ack_tag, sizeof(ack_tag))) {
-                            uint8_t ack_pkt[400];
-                            memcpy(ack_pkt, ack_iv, AES_IV_LEN);
-                            memcpy(ack_pkt + AES_IV_LEN, ack_tag, AES_TAG_LEN);
-                            memcpy(ack_pkt + AES_IV_LEN + AES_TAG_LEN,
-                                   ack_ct, ack_ct_len);
-                            esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
-                                (char *)ack_pkt, AES_IV_LEN + AES_TAG_LEN + ack_ct_len, 1, 0);
-                            ESP_LOGI(TAG_MQTT, "LED ACK 已发送: ok=true seq=%d", seq);
-                        }
+                    char *fp = strstr((char *)rx_plain, "\"fan\":\"");
+                    if (fp) {
+                        fp += 6;
+                        if      (strncmp(fp, "auto", 4) == 0) target.fan_speed = 0;
+                        else if (strncmp(fp, "low",  3) == 0) target.fan_speed = 1;
+                        else if (strncmp(fp, "mid",  3) == 0) target.fan_speed = 2;
+                        else if (strncmp(fp, "high", 4) == 0) target.fan_speed = 3;
+                    }
+
+                    char *sp = strstr((char *)rx_plain, "\"swing\":");
+                    if (sp) {
+                        char *true_s  = strstr(sp, "true");
+                        char *false_s = strstr(sp, "false");
+                        if (true_s && true_s < sp + 20) target.swing = 1;
+                        else if (false_s && false_s < sp + 20) target.swing = 0;
+                    }
+
+                    int seq = 0;
+                    char *sq = strstr((char *)rx_plain, "\"seq\":");
+                    if (sq) seq = atoi(sq + 6);
+
+                    ESP_LOGI(TAG_MQTT, "AC 指令: power=%d temp=%.0f mode=%d fan=%d swing=%d",
+                             target.power, target.target_temp,
+                             target.mode, target.fan_speed, target.swing);
+
+                    /* 应用状态 → 发送红外码 */
+                    if (xSemaphoreTake(s_ac_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+                        ac_apply_state(&target);
+                        xSemaphoreGive(s_ac_mutex);
+                    }
+
+                    /* 发送 ACK */
+                    char ack[256];
+                    int ack_len = snprintf(ack, sizeof(ack),
+                        "{\"type\":\"ack\",\"cmd\":\"ac\",\"ok\":true,"
+                        "\"power\":%s,\"temp\":%.0f,\"mode\":\"%s\","
+                        "\"fan\":\"%s\",\"swing\":%s,\"seq\":%d}",
+                        target.power ? "true" : "false",
+                        target.target_temp,
+                        target.mode == 0 ? "cool" : target.mode == 1 ? "heat" :
+                        target.mode == 2 ? "fan" : "dry",
+                        target.fan_speed == 0 ? "auto" : target.fan_speed == 1 ? "low" :
+                        target.fan_speed == 2 ? "mid" : "high",
+                        target.swing ? "true" : "false", seq);
+                    uint8_t ack_iv[AES_IV_LEN], ack_ct[300], ack_tag[AES_TAG_LEN];
+                    size_t ack_ct_len = 0;
+                    esp_fill_random(ack_iv, sizeof(ack_iv));
+                    if (crypto_aes_encrypt((uint8_t *)ack, ack_len,
+                                           ack_iv, sizeof(ack_iv),
+                                           ack_ct, &ack_ct_len,
+                                           ack_tag, sizeof(ack_tag))) {
+                        uint8_t ack_pkt[400];
+                        memcpy(ack_pkt, ack_iv, AES_IV_LEN);
+                        memcpy(ack_pkt + AES_IV_LEN, ack_tag, AES_TAG_LEN);
+                        memcpy(ack_pkt + AES_IV_LEN + AES_TAG_LEN, ack_ct, ack_ct_len);
+                        esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
+                            (char *)ack_pkt, AES_IV_LEN + AES_TAG_LEN + ack_ct_len, 1, 0);
+                        ESP_LOGI(TAG_MQTT, "AC ACK 已发送: ok=true seq=%d", seq);
                     }
                 }
-                /* 3. 门锁控制指令 */
-                else if (strstr((char *)rx_plain, "\"cmd\":\"door\"")) {
-                    int d_val = -1, d_pri = 10, d_lock = 5000, d_seq = 0;
-                    char *vp = strstr((char *)rx_plain, "\"val\":");
-                    if (vp) d_val = atoi(vp + 6);
-                    char *pp = strstr((char *)rx_plain, "\"priority\":");
-                    if (pp) d_pri = atoi(pp + 11);
-                    char *lp = strstr((char *)rx_plain, "\"lockMs\":");
-                    if (lp) d_lock = atoi(lp + 9);
-                    char *sp = strstr((char *)rx_plain, "\"seq\":");
-                    if (sp) d_seq = atoi(sp + 6);
 
-                    if (d_val == 0 || d_val == 1) {
-                        ESP_LOGI(TAG_ACTUATOR, "大禹 门锁 指令: %s (priority=%d)",
-                                 d_val ? "开锁" : "上锁", d_pri);
+                /* ======== IR 学习/发送指令 (调试用) ======== */
+                else if (strstr((char *)rx_plain, "\"cmd\":\"ir\"")) {
+                    char *akp = strstr((char *)rx_plain, "\"action\":\"");
+                    char *ikp = strstr((char *)rx_plain, "\"index\":");
+                    int idx = ikp ? atoi(ikp + 8) : -1;
+                    int seq = 0;
+                    char *sq = strstr((char *)rx_plain, "\"seq\":");
+                    if (sq) seq = atoi(sq + 6);
 
-                        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100))==pdTRUE) {
-                            s_sys_data.door_open   = (uint8_t)d_val;
-                            s_sys_data.door_locked = (uint8_t)(d_val ? 0 : 1);
-                            strncpy(s_sys_data.door_lock.owner, "dayu", 15);
-                            s_sys_data.door_lock.priority = d_pri;
-                            s_sys_data.door_lock.lock_until_ms =
-                                xTaskGetTickCount() + pdMS_TO_TICKS((uint32_t)d_lock);
-                            s_sys_data.door_lock.last_seq = d_seq;
-                            xSemaphoreGive(s_sys_mutex);
+                    if (akp && strncmp(akp + 9, "send", 4) == 0 && idx >= 0 && idx <= 6) {
+                        /* 远程触发红外发送 (调试/运维) */
+                        if (ir_send_stored_code((uint8_t)idx) == 0) {
+                            ESP_LOGI(TAG_MQTT, "IR send idx=%d OK", idx);
+                        } else {
+                            ESP_LOGW(TAG_MQTT, "IR send idx=%d FAIL", idx);
                         }
+                    }
 
-                        char ack[256];
-                        int ack_len = snprintf(ack, sizeof(ack),
-                            "{\"type\":\"ack\",\"cmd\":\"door\",\"ok\":true,"
-                            "\"val\":%d,\"locked\":%s,\"source\":\"esp32\",\"seq\":%d}",
-                            d_val, d_val ? "false" : "true", d_seq);
-                        uint8_t ack_iv[AES_IV_LEN], ack_ct[300], ack_tag[AES_TAG_LEN];
-                        size_t ack_ct_len = 0;
-                        esp_fill_random(ack_iv, sizeof(ack_iv));
-                        if (crypto_aes_encrypt((uint8_t *)ack, ack_len,
-                                               ack_iv, sizeof(ack_iv),
-                                               ack_ct, &ack_ct_len,
-                                               ack_tag, sizeof(ack_tag))) {
-                            uint8_t ack_pkt[400];
-                            memcpy(ack_pkt, ack_iv, AES_IV_LEN);
-                            memcpy(ack_pkt + AES_IV_LEN, ack_tag, AES_TAG_LEN);
-                            memcpy(ack_pkt + AES_IV_LEN + AES_TAG_LEN,
-                                   ack_ct, ack_ct_len);
-                            esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
-                                (char *)ack_pkt, AES_IV_LEN+AES_TAG_LEN+ack_ct_len, 1, 0);
-                            ESP_LOGI(TAG_MQTT, "Door ACK 已发送: ok=true seq=%d", d_seq);
-                        }
+                    char ack[128];
+                    int alen = snprintf(ack, sizeof(ack),
+                        "{\"type\":\"ack\",\"cmd\":\"ir\",\"ok\":true,\"seq\":%d}", seq);
+                    /* 简单回复 (不加密也行, 但统一加密) */
+                    uint8_t aiv[AES_IV_LEN], act[256], atg[AES_TAG_LEN];
+                    size_t acl = 0;
+                    esp_fill_random(aiv, sizeof(aiv));
+                    if (crypto_aes_encrypt((uint8_t *)ack, alen, aiv, sizeof(aiv),
+                                           act, &acl, atg, sizeof(atg))) {
+                        uint8_t apkt[400];
+                        memcpy(apkt, aiv, AES_IV_LEN);
+                        memcpy(apkt + AES_IV_LEN, atg, AES_TAG_LEN);
+                        memcpy(apkt + AES_IV_LEN + AES_TAG_LEN, act, acl);
+                        esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
+                            (char *)apkt, AES_IV_LEN+AES_TAG_LEN+(int)acl, 1, 0);
                     }
                 }
             } else {
-                ESP_LOGW(TAG_MQTT, "解密失败! 密钥或格式不匹配, 数据长度=%d", ev->data_len);
+                ESP_LOGW(TAG_MQTT, "解密失败! 数据长度=%d", ev->data_len);
             }
         } else {
             ESP_LOGW(TAG_MQTT, "数据太短无法解密: %d 字节 (需>=%d)",
@@ -415,35 +422,21 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
 
 /* ======================== MQTT 任务 ======================== */
 
-/**
- * @brief MQTT 通信任务 (与大禹智能终端对接)
- *
- * 支持两种模式:
- *   - 明文 TCP:  mqtt://<ip>:1883     (MQTT_USE_TLS=0)
- *   - 加密 TLS:  mqtts://<ip>:8883    (MQTT_USE_TLS=1)
- *
- * 数据流:
- *   ESP32 --[JSON payload]--> publish("esp32/sensor")  --> 大禹
- *   ESP32 <--[指令]---------- subscribe("dayu/cmd")    <-- 大禹
- */
 void mqtt_task(void *pvParameters)
 {
     ESP_LOGI(TAG_MQTT, "MQTT 任务已启动");
 
-    /* ---- 1. Broker URI (直接使用配网或 NVS 中的完整 URL) ---- */
     const char *broker_uri = g_pairing_config.broker_url;
 
-    /* ---- 2. 配置 MQTT 客户端 ---- */
     esp_mqtt_client_config_t mqtt_cfg = {
         .broker.address.uri = broker_uri,
-        .session.keepalive = 30,   /* 对齐大禹 30s 心跳 */
+        .session.keepalive = 30,
         .broker.verification.certificate =
             MQTT_USE_TLS() ? s_mqtt_ca_cert : NULL,
     };
 
     s_mqtt_client = esp_mqtt_client_init(&mqtt_cfg);
-    if (s_mqtt_client == NULL
-    ) {
+    if (s_mqtt_client == NULL) {
         ESP_LOGE(TAG_MQTT, "MQTT 客户端初始化失败");
         vTaskDelete(NULL);
         return;
@@ -453,12 +446,9 @@ void mqtt_task(void *pvParameters)
                                    mqtt_event_handler, NULL);
     esp_mqtt_client_start(s_mqtt_client);
 
-    /* ---- 3. 订阅大禹下发的指令 topic ---- */
-    /* 等连接成功后在事件回调里订阅, 这里只是启动 */
-
-    /* ---- 4. 主循环: 定时发布传感器数据 + 密钥轮换 ---- */
     TickType_t last_rotate_tick = xTaskGetTickCount();
     bool mqtt_idle = false;
+
     while (1) {
         /* HTTP 模式: 断开 MQTT, 休眠等待切回 */
         if (g_proto_mode == PROTO_MODE_HTTP_ONLY) {
@@ -466,7 +456,7 @@ void mqtt_task(void *pvParameters)
                 ESP_LOGI(TAG_MQTT, "HTTP模式, MQTT 暂停");
                 mqtt_idle = true;
             }
-            vTaskDelay(pdMS_TO_TICKS(1000));
+            vTaskDelay(pdMS_TO_TICKS(TASK_LOOP_INTERVAL_MS));
             continue;
         }
         if (mqtt_idle) {
@@ -476,7 +466,7 @@ void mqtt_task(void *pvParameters)
         }
 
 #if KEY_EXCHANGE_ENABLE
-        /* 定时密钥轮换 (每30分钟重新ECDH协商) */
+        /* 定时密钥轮换 (30分钟) */
         if (xTaskGetTickCount() - last_rotate_tick >=
             pdMS_TO_TICKS(KEY_ROTATE_INTERVAL_SEC * 1000)) {
             ESP_LOGI(TAG_KEY, "密钥轮换: 开始重新协商...");
@@ -494,70 +484,37 @@ void mqtt_task(void *pvParameters)
         }
 #endif
 
-        float temperature, humidity, light_lux;
-        uint8_t pir;
-
-        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
-            temperature = s_sys_data.temperature;
-            humidity    = s_sys_data.humidity;
-            light_lux   = s_sys_data.light_lux;
-            pir         = s_sys_data.pir_detected;
-            xSemaphoreGive(s_sys_mutex);
+        /* ---- 读取 AC 状态 ---- */
+        ac_state_t cur;
+        if (xSemaphoreTake(s_ac_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+            memcpy(&cur, &s_ac_state, sizeof(cur));
+            xSemaphoreGive(s_ac_mutex);
         } else {
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
 
-        /* ---- 构造 JSON payload (传感器 + LED + 门锁 + 锁状态) ---- */
-        uint8_t led_state = 0, door_state = 0, door_locked = 0;
-        int lock_ttl_ms = 0;
-        char lock_owner[16] = "";
-        int lock_priority = 0;
-        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-            led_state   = s_sys_data.led_on;
-            door_state  = s_sys_data.door_open;
-            door_locked = s_sys_data.door_locked;
-            if (s_sys_data.led_lock.owner[0] != '\0') {
-                int32_t remaining = (int32_t)(s_sys_data.led_lock.lock_until_ms
-                    - xTaskGetTickCount());
-                lock_ttl_ms = (remaining > 0) ? (int)(remaining * portTICK_PERIOD_MS) : 0;
-                if (lock_ttl_ms > 0) {
-                    strncpy(lock_owner, s_sys_data.led_lock.owner, 15);
-                    lock_priority = s_sys_data.led_lock.priority;
-                }
-            }
-            xSemaphoreGive(s_sys_mutex);
-        }
-
-        char json_buf[512];
-        int json_len;
-        if (lock_ttl_ms > 0) {
-            json_len = snprintf(json_buf, sizeof(json_buf),
-                "{\"proto\":\"mqtt\",\"dev\":\"%s\","
-                "\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d,"
-                "\"led\":%d,"
-                "\"ledLock\":{\"owner\":\"%s\",\"priority\":%d,\"ttlMs\":%d},"
-                "\"door\":%d,\"locked\":%d}",
-                DEVICE_ID(), temperature, humidity, light_lux, pir,
-                led_state, lock_owner, lock_priority, lock_ttl_ms,
-                door_state, door_locked);
-        } else {
-            json_len = snprintf(json_buf, sizeof(json_buf),
-                "{\"proto\":\"mqtt\",\"dev\":\"%s\","
-                "\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d,"
-                "\"led\":%d,\"door\":%d,\"locked\":%d}",
-                DEVICE_ID(), temperature, humidity, light_lux, pir,
-                led_state, door_state, door_locked);
-        }
+        /* ---- 构造 AC 状态 JSON ---- */
+        char json_buf[256];
+        int json_len = snprintf(json_buf, sizeof(json_buf),
+            "{\"proto\":\"mqtt\",\"dev\":\"%s\","
+            "\"power\":%s,\"temp\":%.0f,\"mode\":\"%s\","
+            "\"fan\":\"%s\",\"swing\":%s}",
+            DEVICE_ID(),
+            cur.power ? "true" : "false",
+            cur.target_temp,
+            cur.mode == 0 ? "cool" : cur.mode == 1 ? "heat" :
+            cur.mode == 2 ? "fan" : "dry",
+            cur.fan_speed == 0 ? "auto" : cur.fan_speed == 1 ? "low" :
+            cur.fan_speed == 2 ? "mid" : "high",
+            cur.swing ? "true" : "false");
 
         int publish_len = 0;
-        uint8_t publish_buf[300];  /* IV(12) + TAG(16) + cipher(<=256) */
+        uint8_t publish_buf[300];
 
 #if CRYPTO_ENABLE
-        /* ---- 数据层加密: AES-256-GCM ---- */
         uint8_t iv[AES_IV_LEN];
-        esp_fill_random(iv, sizeof(iv));  /* 每次加密用随机 nonce */
-
+        esp_fill_random(iv, sizeof(iv));
         uint8_t ciphertext[256];
         size_t cipher_len = 0;
         uint8_t auth_tag[AES_TAG_LEN];
@@ -566,26 +523,16 @@ void mqtt_task(void *pvParameters)
                                iv, sizeof(iv),
                                ciphertext, &cipher_len,
                                auth_tag, sizeof(auth_tag))) {
-            /* 组包: [IV][AUTH_TAG][CIPHERTEXT] */
             memcpy(publish_buf,                    iv,         AES_IV_LEN);
             memcpy(publish_buf + AES_IV_LEN,       auth_tag,   AES_TAG_LEN);
             memcpy(publish_buf + AES_IV_LEN + AES_TAG_LEN, ciphertext, cipher_len);
             publish_len = AES_IV_LEN + AES_TAG_LEN + cipher_len;
-            /* 调试: 打印加密key来源 */
-            ESP_LOGI(TAG_MQTT, "SEND crypto=%s epoch=%d keySrc=%s",
-                     crypto_get_mode() ? "SM4" : "AES",
-                     key_layer_get_epoch(),
-                     key_layer_get_epoch() > 0 ? "dynamic" : "static");
-            ESP_LOGI(TAG_MQTT, "SEND iv=%02X%02X.. tag=%02X%02X.. ct=%02X%02X.. json=%s",
-                     iv[0], iv[1], auth_tag[0], auth_tag[1],
-                     ciphertext[0], ciphertext[1], json_buf);
         } else {
-            ESP_LOGW(TAG_MQTT, "AES 加密失败, 跳过本次上报");
-            vTaskDelay(pdMS_TO_TICKS(SENSOR_READ_INTERVAL_MS));
+            ESP_LOGW(TAG_MQTT, "加密失败, 跳过本次上报");
+            vTaskDelay(pdMS_TO_TICKS(TASK_LOOP_INTERVAL_MS));
             continue;
         }
 #else
-        /* 明文模式: 直接发 JSON */
         memcpy(publish_buf, json_buf, json_len);
         publish_len = json_len;
 #endif
@@ -594,18 +541,17 @@ void mqtt_task(void *pvParameters)
             mqtt_connected) {
             int ret = esp_mqtt_client_publish(s_mqtt_client, MQTT_TOPIC_PUB,
                                               (char *)publish_buf, publish_len,
-                                              0, 0);  /* QoS 0, 对齐大禹 */
+                                              0, 0);  /* QoS 0 */
             if (ret < 0) {
                 ESP_LOGW(TAG_MQTT, "MQTT 发布失败: %d", ret);
             } else {
                 ESP_LOGI(TAG_MQTT, "MQTT 已发布 [%s%s]: %d 字节",
                          MQTT_USE_TLS() ? "TLS+" : "",
-                         CRYPTO_ENABLE ? (crypto_get_mode() ? "SM4" : "AES") : "明文", publish_len);
+                         CRYPTO_ENABLE ? (crypto_get_mode() ? "SM4" : "AES") : "明文",
+                         publish_len);
             }
         }
 
-        vTaskDelay(pdMS_TO_TICKS(SENSOR_READ_INTERVAL_MS));
+        vTaskDelay(pdMS_TO_TICKS(TASK_LOOP_INTERVAL_MS));
     }
 }
-
-

@@ -1,12 +1,15 @@
 /**
  * @file  http_app.c
- * @brief HTTP 数据上报 + 命令轮询
+ * @brief HTTP 数据上报 + 命令轮询 — AC 控制器
  */
 #include "http_app.h"
 #include <string.h>
 #include <stdlib.h>
 
 #if PROTO_ENABLE_HTTP
+
+/* 前置声明 (定义在 main.c) */
+extern void ac_apply_state(const ac_state_t *target);
 
 static const char b64_tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -28,21 +31,20 @@ static int base64_decode(const char *src, int slen, uint8_t *dst, int dlen) {
     int j = 0, pads = 0;
     for (int i = 0; i < slen; i += 4) {
         int v[4] = {-1,-1,-1,-1};
-        int valid = 0;
         for (int k = 0; k < 4 && i+k < slen; k++) {
             char c = src[i+k];
             if (c == '=') { pads++; continue; }
             pads = 0;
             char *p = strchr(b64_tbl, c);
-            if (p) { v[k] = (int)(p - b64_tbl); valid++; }
+            if (p) { v[k] = (int)(p - b64_tbl); }
         }
         if (v[0] >= 0) {
             uint32_t t = ((uint32_t)v[0] << 18) | ((v[1] >= 0 ? (uint32_t)v[1] : 0) << 12);
             if (v[1] >= 0) t |= ((v[2] >= 0 ? (uint32_t)v[2] : 0) << 6);
             if (v[1] >= 0) t |= (uint32_t)(v[3] >= 0 ? v[3] : 0);
             if (j < dlen) dst[j++] = (uint8_t)(t >> 16);
-            if (valid >= 3 && j < dlen) dst[j++] = (uint8_t)(t >> 8);
-            if (valid == 4 && j < dlen) dst[j++] = (uint8_t)t;
+            if (v[1] >= 0 && j < dlen) dst[j++] = (uint8_t)(t >> 8);
+            if (v[3] >= 0 && j < dlen) dst[j++] = (uint8_t)t;
         }
     }
     return j;
@@ -52,7 +54,7 @@ static void build_sensor_url(char *buf, size_t size) {
     snprintf(buf, size, "%s/api/http/sensor", g_pairing_config.http_url);
 }
 
-/* 通用 HTTP ACK 发送: 接收完整明文 JSON, 加密后 POST 到 /api/http/sensor */
+/* 通用 HTTP ACK 发送 */
 static void send_http_ack_raw(const char *ack_json)
 {
     int ack_len = strlen(ack_json);
@@ -99,25 +101,25 @@ static void send_http_ack_raw(const char *ack_json)
     free(body);
 }
 
-static void send_http_ack(const char *cmd, const char *val, int sq)
+/* 解析并执行大禹下发的指令 */
+static void process_cmd(const char *plain)
 {
-    char ack[128];
-    snprintf(ack, sizeof(ack),
-        "{\"type\":\"ack\",\"cmd\":\"%s\",\"ok\":true,"
-        "\"val\":\"%s\",\"seq\":%d}", cmd, val, sq);
-    send_http_ack_raw(ack);
-}
-
-static void process_cmd(const char *plain) {
     ESP_LOGI(TAG_HTTP, "HTTP解密成功 [%s]: %s",
              crypto_get_mode()?"SM4":"AES", plain);
+
+    /* ---- proto 切换 ---- */
     if (strstr(plain, "\"cmd\":\"proto\"")) {
         const char *val = strstr(plain, "\"val\":\"http\"") ? "http" : "mqtt";
         g_proto_mode = (val[0] == 'h') ? PROTO_MODE_HTTP_ONLY : PROTO_MODE_MQTT_ONLY;
         ESP_LOGI(TAG_HTTP, "proto→%s", val);
         int sq = 0; char *sp = strstr(plain, "\"seq\":"); if (sp) sq = atoi(sp + 6);
-        send_http_ack("proto", val, sq);
+        char ack[128];
+        snprintf(ack, sizeof(ack),
+            "{\"type\":\"ack\",\"cmd\":\"proto\",\"ok\":true,\"val\":\"%s\",\"seq\":%d}", val, sq);
+        send_http_ack_raw(ack);
     }
+
+    /* ---- crypto 切换 ---- */
     else if (strstr(plain, "\"cmd\":\"crypto\"")) {
         bool sm4 = strstr(plain, "\"val\":\"sm4\"") != NULL;
         if (sm4 || strstr(plain, "\"val\":\"aes\"")) {
@@ -125,58 +127,92 @@ static void process_cmd(const char *plain) {
             const char *val = sm4 ? "sm4" : "aes";
             ESP_LOGI(TAG_HTTP, "crypto→%s", val);
             int sq = 0; char *sp = strstr(plain, "\"seq\":"); if (sp) sq = atoi(sp + 6);
-            send_http_ack("crypto", val, sq);
-        }
-    }
-    else if (strstr(plain, "\"cmd\":\"led\"")) {
-        int v = -1, pr = 10, lm = 5000, sq = 0;
-        char *vp = strstr(plain, "\"val\":"); if(vp)v=atoi(vp+6);
-        char *pp = strstr(plain, "\"priority\":"); if(pp)pr=atoi(pp+11);
-        char *lp = strstr(plain, "\"lockMs\":"); if(lp)lm=atoi(lp+9);
-        char *sp = strstr(plain, "\"seq\":"); if(sp)sq=atoi(sp+6);
-        if (v==0||v==1) {
-            gpio_set_level(LED_GPIO, v?LED_ON_LEVEL:(1-LED_ON_LEVEL));
-            ESP_LOGI(TAG_HTTP, "LED→%s pr=%d", v?"ON":"OFF", pr);
-            if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-                s_sys_data.led_cmd=v; s_sys_data.led_on=v;
-                strncpy(s_sys_data.led_lock.owner, "dayu", 15);
-                s_sys_data.led_lock.priority=pr;
-                s_sys_data.led_lock.lock_until_ms=xTaskGetTickCount()+pdMS_TO_TICKS((uint32_t)lm);
-                s_sys_data.led_lock.last_seq=sq;
-                xSemaphoreGive(s_sys_mutex);
-            }
-            /* HTTP LED ACK */
-            char ack[160];
-            snprintf(ack, sizeof(ack),
-                "{\"type\":\"ack\",\"cmd\":\"led\",\"val\":%d,"
-                "\"ok\":true,\"source\":\"esp32\","
-                "\"appliedSource\":\"dayu\",\"priority\":%d,"
-                "\"lockMs\":%d,\"seq\":%d}",
-                v, pr, lm, sq);
-            send_http_ack_raw(ack);
-        }
-    }
-    else if (strstr(plain, "\"cmd\":\"door\"")) {
-        int v = -1, sq = 0;
-        char *vp = strstr(plain, "\"val\":"); if(vp)v=atoi(vp+6);
-        char *sp = strstr(plain, "\"seq\":"); if(sp)sq=atoi(sp+6);
-        if (v==0||v==1) {
-            ESP_LOGI(TAG_HTTP, "Door→%s", v?"OPEN":"CLOSE");
-            if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-                s_sys_data.door_open=v; s_sys_data.door_locked=(uint8_t)(v?0:1);
-                s_sys_data.door_lock.last_seq=sq;
-                xSemaphoreGive(s_sys_mutex);
-            }
-            /* HTTP Door ACK */
             char ack[128];
             snprintf(ack, sizeof(ack),
-                "{\"type\":\"ack\",\"cmd\":\"door\",\"ok\":true,"
-                "\"val\":%d,\"locked\":%s,\"source\":\"esp32\",\"seq\":%d}",
-                v, v ? "false" : "true", sq);
+                "{\"type\":\"ack\",\"cmd\":\"crypto\",\"ok\":true,\"val\":\"%s\",\"seq\":%d}", val, sq);
             send_http_ack_raw(ack);
         }
     }
+
+    /* ---- AC 控制 ---- */
+    else if (strstr(plain, "\"cmd\":\"ac\"")) {
+        ac_state_t target;
+        if (xSemaphoreTake(s_ac_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+            memcpy(&target, &s_ac_state, sizeof(target));
+            xSemaphoreGive(s_ac_mutex);
+        } else {
+            memset(&target, 0, sizeof(target));
+            target.target_temp = 26.0f;
+        }
+
+        char *pp = strstr(plain, "\"power\":");
+        if (pp) {
+            char *true_p  = strstr(pp, "true");
+            char *false_p = strstr(pp, "false");
+            if (true_p && true_p < pp + 20) target.power = 1;
+            else if (false_p && false_p < pp + 20) target.power = 0;
+        }
+
+        char *tp = strstr(plain, "\"temp\":");
+        if (tp) target.target_temp = (float)atof(tp + 7);
+
+        char *mp = strstr(plain, "\"mode\":\"");
+        if (mp) {
+            mp += 7;
+            if      (strncmp(mp, "cool", 4) == 0) target.mode = 0;
+            else if (strncmp(mp, "heat", 4) == 0) target.mode = 1;
+            else if (strncmp(mp, "fan",  3) == 0) target.mode = 2;
+            else if (strncmp(mp, "dry",  3) == 0) target.mode = 3;
+        }
+
+        char *fp = strstr(plain, "\"fan\":\"");
+        if (fp) {
+            fp += 6;
+            if      (strncmp(fp, "auto", 4) == 0) target.fan_speed = 0;
+            else if (strncmp(fp, "low",  3) == 0) target.fan_speed = 1;
+            else if (strncmp(fp, "mid",  3) == 0) target.fan_speed = 2;
+            else if (strncmp(fp, "high", 4) == 0) target.fan_speed = 3;
+        }
+
+        char *sp = strstr(plain, "\"swing\":");
+        if (sp) {
+            char *true_s  = strstr(sp, "true");
+            char *false_s = strstr(sp, "false");
+            if (true_s && true_s < sp + 20) target.swing = 1;
+            else if (false_s && false_s < sp + 20) target.swing = 0;
+        }
+
+        int seq = 0;
+        char *sq = strstr(plain, "\"seq\":");
+        if (sq) seq = atoi(sq + 6);
+
+        ESP_LOGI(TAG_HTTP, "AC→power=%d temp=%.0f mode=%d fan=%d swing=%d",
+                 target.power, target.target_temp,
+                 target.mode, target.fan_speed, target.swing);
+
+        if (xSemaphoreTake(s_ac_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+            ac_apply_state(&target);
+            xSemaphoreGive(s_ac_mutex);
+        }
+
+        /* ACK */
+        char ack[256];
+        snprintf(ack, sizeof(ack),
+            "{\"type\":\"ack\",\"cmd\":\"ac\",\"ok\":true,"
+            "\"power\":%s,\"temp\":%.0f,\"mode\":\"%s\","
+            "\"fan\":\"%s\",\"swing\":%s,\"seq\":%d}",
+            target.power ? "true" : "false",
+            target.target_temp,
+            target.mode == 0 ? "cool" : target.mode == 1 ? "heat" :
+            target.mode == 2 ? "fan" : "dry",
+            target.fan_speed == 0 ? "auto" : target.fan_speed == 1 ? "low" :
+            target.fan_speed == 2 ? "mid" : "high",
+            target.swing ? "true" : "false", seq);
+        send_http_ack_raw(ack);
+    }
 }
+
+/* ======================== HTTP 任务 ======================== */
 
 void http_task(void *pvParameters)
 {
@@ -190,7 +226,8 @@ void http_task(void *pvParameters)
         int blen = snprintf(boot, sizeof(boot),
             "{\"type\":\"boot\",\"deviceId\":\"%s\","
             "\"epoch\":0,\"keySource\":\"static\","
-            "\"crypto\":\"%s\",\"transport\":\"http\"}",
+            "\"crypto\":\"%s\",\"transport\":\"http\","
+            "\"devType\":\"ac\"}",
             DEVICE_ID(), crypto_get_mode() ? "sm4" : "aes");
         uint8_t biv[AES_IV_LEN], bct[256], btg[AES_TAG_LEN];
         size_t bcl = 0;
@@ -209,7 +246,7 @@ void http_task(void *pvParameters)
                 char *body = malloc(strlen(b64) + 256);
                 if (body) {
                     snprintf(body, strlen(b64) + 256,
-                        "{\"deviceId\":\"%s\",\"topic\":\"esp32/status\","
+                        "{\"deviceId\":\"%s\",\"topic\":\"esp32/ac\","
                         "\"payloadBase64\":\"%s\",\"crypto\":\"%s\"}",
                         DEVICE_ID(), b64, crypto_get_mode() ? "sm4" : "aes");
                     esp_http_client_config_t bcfg = {
@@ -227,41 +264,47 @@ void http_task(void *pvParameters)
                 free(b64);
             }
         }
-        ESP_LOGI(TAG_HTTP, "Boot sent: epoch=0 keySource=static");
+        ESP_LOGI(TAG_HTTP, "Boot sent: epoch=0 keySource=static devType=ac");
     }
     int poll_seq = 0;
 
     while (1) {
         if (g_proto_mode == PROTO_MODE_MQTT_ONLY) {
-            vTaskDelay(pdMS_TO_TICKS(SENSOR_READ_INTERVAL_MS));
+            vTaskDelay(pdMS_TO_TICKS(TASK_LOOP_INTERVAL_MS));
             continue;
         }
 
-        /* ---- 读传感器 ---- */
-        float temperature, humidity, light_lux;
-        uint8_t pir;
-        if (xSemaphoreTake(s_sys_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
-            temperature = s_sys_data.temperature;
-            humidity    = s_sys_data.humidity;
-            light_lux   = s_sys_data.light_lux;
-            pir         = s_sys_data.pir_detected;
-            xSemaphoreGive(s_sys_mutex);
+        /* ---- 读 AC 状态 ---- */
+        ac_state_t cur;
+        if (xSemaphoreTake(s_ac_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+            memcpy(&cur, &s_ac_state, sizeof(cur));
+            xSemaphoreGive(s_ac_mutex);
         } else {
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
 
-        /* ---- 加密传感器 JSON ---- */
+        /* ---- 加密 AC 状态 JSON ---- */
         char json_buf[256];
         int json_len = snprintf(json_buf, sizeof(json_buf),
-            "{\"proto\":\"http\",\"dev\":\"%s\",\"temp\":%.1f,\"hum\":%.1f,\"lux\":%.1f,\"pir\":%d}",
-            DEVICE_ID(), temperature, humidity, light_lux, pir);
+            "{\"proto\":\"http\",\"dev\":\"%s\","
+            "\"power\":%s,\"temp\":%.0f,\"mode\":\"%s\","
+            "\"fan\":\"%s\",\"swing\":%s}",
+            DEVICE_ID(),
+            cur.power ? "true" : "false",
+            cur.target_temp,
+            cur.mode == 0 ? "cool" : cur.mode == 1 ? "heat" :
+            cur.mode == 2 ? "fan" : "dry",
+            cur.fan_speed == 0 ? "auto" : cur.fan_speed == 1 ? "low" :
+            cur.fan_speed == 2 ? "mid" : "high",
+            cur.swing ? "true" : "false");
+
         uint8_t iv[AES_IV_LEN], ct[256], tag[AES_TAG_LEN];
         size_t ct_len = 0;
         esp_fill_random(iv, sizeof(iv));
         if (!crypto_aes_encrypt((uint8_t *)json_buf, json_len, iv, sizeof(iv),
                                 ct, &ct_len, tag, sizeof(tag))) {
-            vTaskDelay(pdMS_TO_TICKS(SENSOR_READ_INTERVAL_MS));
+            vTaskDelay(pdMS_TO_TICKS(TASK_LOOP_INTERVAL_MS));
             continue;
         }
         uint8_t enc_pkt[300];
@@ -310,7 +353,6 @@ void http_task(void *pvParameters)
         esp_err_t gerr = esp_http_client_open(gcli, 0);
         if (gerr == ESP_OK) {
             int rlen = esp_http_client_fetch_headers(gcli);
-            int status = esp_http_client_get_status_code(gcli);
             if (rlen < 0) rlen = 4096;
             uint8_t *rbuf = malloc(rlen + 1);
             int actual = 0;
@@ -319,10 +361,9 @@ void http_task(void *pvParameters)
                 if (actual < 0) actual = 0;
                 rbuf[actual] = '\0';
             }
-            ESP_LOGI(TAG_HTTP, "Poll#%d %dB status=%d", poll_seq, actual, status);
+            ESP_LOGI(TAG_HTTP, "Poll#%d %dB", poll_seq, actual);
 
             if (rbuf && actual > 30 && rbuf[0] == '{') {
-                /* 解析 JSON: 取 payloadBase64 */
                 char *b64s = strstr((char *)rbuf, "\"payloadBase64\":\"");
                 if (b64s) {
                     b64s += 17;
@@ -330,19 +371,14 @@ void http_task(void *pvParameters)
                     if (b64e) {
                         *b64e = '\0';
                         int b64len = strlen(b64s);
-                        /* 补全base64 padding */
                         while (b64len % 4) { b64s[b64len] = '='; b64len++; }
                         uint8_t *dec = malloc(b64len);
                         int dlen = base64_decode(b64s, b64len, dec, b64len);
-                        ESP_LOGI(TAG_HTTP, "b64(%d)→%dB IV=%02X%02X..TAG=%02X%02X..CT[0]=%02X",
-                                 b64len, dlen, dec[0],dec[1],dec[12],dec[13],dec[28]);
                         if (dlen >= 29) {
-                            /* [IV(12)][TAG(16)][CT] 解密 */
                             const uint8_t *ivp = dec, *tgp = dec + AES_IV_LEN;
                             const uint8_t *ctp = dec + AES_IV_LEN + AES_TAG_LEN;
                             size_t clen = dlen - AES_IV_LEN - AES_TAG_LEN;
                             uint8_t plain[256]; size_t plen = 0;
-                            /* 和 MQTT 完全一样的解密入口 */
                             bool ok = crypto_decrypt_fallback(ctp, clen, ivp, AES_IV_LEN,
                                                                tgp, AES_TAG_LEN, plain, &plen);
                             if (ok) plen = clen;
@@ -353,10 +389,6 @@ void http_task(void *pvParameters)
                             }
                             if (!ok) {
                                 ESP_LOGW(TAG_HTTP, "解密FAIL clen=%d dlen=%d", clen, dlen);
-                                /* 打印完整密文hex, 方便和大禹对齐 */
-                                printf("  FAIL pkt[%d]: ", dlen);
-                                for(int i=0;i<dlen&&i<64;i++)printf("%02X",dec[i]);
-                                printf("\n");
                             }
                         }
                         free(dec);
@@ -370,7 +402,7 @@ void http_task(void *pvParameters)
         esp_http_client_close(gcli);
         esp_http_client_cleanup(gcli);
 
-        vTaskDelay(pdMS_TO_TICKS(SENSOR_READ_INTERVAL_MS));
+        vTaskDelay(pdMS_TO_TICKS(TASK_LOOP_INTERVAL_MS));
     }
 }
 #endif /* PROTO_ENABLE_HTTP */

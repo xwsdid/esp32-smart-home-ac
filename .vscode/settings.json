@@ -13,7 +13,7 @@
   "clangd.arguments": [
     "--background-index",
     "--query-driver=**",
-    "--compile-commands-dir=c:\\Users\\XWS13\\main_project\\main_project-fen\\build"
+    "--compile-commands-dir=c:\\Users\\XWS13\\main_project\\ESP_air_condition\\build"
   ],
   "idf.flashType": "UART"
 }
