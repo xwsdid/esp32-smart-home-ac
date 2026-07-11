@@ -6,6 +6,8 @@
 #include "wifi_app.h"
 #include "mqtt_app.h"
 #include "http_app.h"
+#include "esp_sntp.h"
+#include <time.h>
 
 /* ===== 全局变量定义 (extern 声明在 main_config.h) ===== */
 SemaphoreHandle_t s_sys_mutex = NULL;
@@ -146,6 +148,35 @@ void ac_apply_state(const ac_state_t *target)
     memcpy(&s_ac_state, &cur, sizeof(cur));
 }
 
+/* ======================== SNTP 时间同步 ======================== */
+
+static void sntp_sync(void)
+{
+    ESP_LOGI("SYS", "SNTP 时间同步中...");
+    esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
+    esp_sntp_setservername(0, "ntp.aliyun.com");
+    esp_sntp_setservername(1, "pool.ntp.org");
+    esp_sntp_init();
+
+    int retry = 0;
+    while (sntp_get_sync_status() == SNTP_SYNC_STATUS_RESET && retry < 150) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+        retry++;
+    }
+
+    if (sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED) {
+        time_t now;
+        time(&now);
+        struct tm ti;
+        localtime_r(&now, &ti);
+        ESP_LOGI("SYS", "SNTP OK: %04d-%02d-%02d %02d:%02d:%02d UTC",
+                 ti.tm_year + 1900, ti.tm_mon + 1, ti.tm_mday,
+                 ti.tm_hour, ti.tm_min, ti.tm_sec);
+    } else {
+        ESP_LOGW("SYS", "SNTP sync timeout (retry=%d), TLS may fail", retry);
+    }
+}
+
 /* ======================== 主函数 ======================== */
 
 void app_main(void)
@@ -202,7 +233,11 @@ void app_main(void)
     ESP_LOGI("SYS", "--- WiFi ---");
     wifi_init_sta();
 
-    /* 5. 安全 */
+    /* 5. 时间同步 (TLS证书校验依赖正确时间) */
+    ESP_LOGI("SYS", "--- SNTP ---");
+    sntp_sync();
+
+    /* 6. 安全 */
 #if KEY_EXCHANGE_ENABLE
     ESP_LOGI("SYS", "--- 安全 ---");
     if (key_layer_init()) {

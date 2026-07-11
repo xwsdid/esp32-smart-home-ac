@@ -41,7 +41,7 @@ extern int s_broker_port;
 
 /* 传输层加密: 运行时根据 broker URL scheme 判断 (mqtts:// = TLS) */
 #define MQTT_USE_TLS()      pairing_broker_is_tls()
-#define MQTT_BROKER_PORT_TLS 8883
+#define MQTT_BROKER_PORT_TLS 8884
 
 #define MQTT_TOPIC_PUB      "esp32/ac"            /* AC 状态上报 topic */
 #define MQTT_TOPIC_SUB      "dayu/cmd"            /* 订阅指令 topic */

@@ -434,8 +434,8 @@ static void pairing_fill_defaults(pairing_config_t *cfg)
 {
     strcpy(cfg->wifi_ssid,  "HUAWEI-1GRK2Z");
     strcpy(cfg->wifi_pass,  "a9123456");
-    strcpy(cfg->broker_url, "mqtts://192.168.3.5:8883");
-    strcpy(cfg->http_url,   "https://192.168.3.5:3444/api/http/sensor");
+    strcpy(cfg->broker_url, "mqtts://192.168.3.5:8884");
+    strcpy(cfg->http_url,   "https://192.168.3.5:3444");
     strcpy(cfg->device_id,  "esp32");
     cfg->crypto_sm4 = true;
     strcpy(cfg->transport, "mqtt");

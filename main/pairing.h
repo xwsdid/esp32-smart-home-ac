@@ -66,7 +66,7 @@ typedef struct {
     char    wifi_ssid[33];      /* WiFi SSID (UTF-8, max 32 + NUL)      */
     char    wifi_pass[65];      /* WiFi 密码 (max 64 + NUL)             */
     char    broker_url[128];    /* MQTT broker URL 完整字符串,          */
-                                /*   例: mqtts://192.168.3.5:8883       */
+                                /*   例: mqtts://192.168.3.5:8884       */
     char    http_url[128];      /* HTTP bridge URL,                     */
                                 /*   例: https://192.168.3.5:3444/...   */
     char    device_id[32];      /* 设备标识, 例: esp32                  */
