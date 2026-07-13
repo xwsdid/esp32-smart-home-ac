@@ -177,6 +177,212 @@ static void sntp_sync(void)
     }
 }
 
+/* ======================== 串口 CLI (调试/学习) ======================== */
+
+static void cli_help(void)
+{
+    printf("\n");
+    printf("========================================\n");
+    printf("  ESP32 空调控制器 — 串口调试 CLI\n");
+    printf("========================================\n");
+    printf("\n");
+    printf("=== 学习操作 ===\n");
+    printf("  learn <0-6>      进入学习模式,按遥控器按键\n");
+    printf("  learn-all         一键学习全部按键 (0-6)\n");
+    printf("  exit              退出当前学习模式\n");
+    printf("\n");
+    printf("=== 发送操作 ===\n");
+    printf("  send <0-6>        发送指定索引的红外编码\n");
+    printf("  send all          依次发送所有已学编码\n");
+    printf("\n");
+    printf("=== 读写操作 ===\n");
+    printf("  read <0-6>        读取编码 (十六进制)\n");
+    printf("\n");
+    printf("=== AC 状态 ===\n");
+    printf("  ac                 查看当前空调状态\n");
+    printf("\n");
+    printf("=== 上电自动发送 ===\n");
+    printf("  pwron <0-6> <0|1> 设置上电自动发送\n");
+    printf("  pwrdelay <秒>      设置上电发码延时\n");
+    printf("  pwrshow             查看上电自动发送状态\n");
+    printf("\n");
+    printf("=== 系统操作 ===\n");
+    printf("  format             格式化(清除所有编码)\n");
+    printf("  reset              复位模块\n");
+    printf("  status             查看模块地址和波特率\n");
+    printf("  help               显示本帮助\n");
+    printf("\n");
+    printf("索引: 0=电源 1=温度+ 2=温度- 3=模式 4=风速 5=摆风 6=自定义\n");
+    printf("========================================\n\n");
+}
+
+static int cli_learn_single(uint8_t index)
+{
+    printf("  进入学习模式 (索引=%d: %s)...\n", index, ac_key_names[index]);
+
+    if (ir_enter_learn(index) != 0) {
+        printf("  [错误] 进入学习模式失败!\n");
+        return 1;
+    }
+    printf("  [就绪] 请按下遥控器对应按键...\n");
+
+    ir_report_t report;
+    int ret = ir_wait_learn_report(&report, 60000);
+
+    if (ret == 0) {
+        if (report.flag == IR_REPORT_LEARN_OK && report.status == 0) {
+            printf("  [成功] 索引 %d (%s) 学习完成!\n", report.index, ac_key_names[report.index]);
+            return 0;
+        }
+        printf("  [失败] flag=%02X status=%d\n", report.flag, report.status);
+    } else {
+        printf("  [超时] 60秒未收到遥控信号, 退出学习模式\n");
+        ir_exit_learn();
+    }
+    return 1;
+}
+
+static void cli_learn_all(void)
+{
+    printf("\n========== 一键学习空调全部按键 (共7个) ==========\n\n");
+    for (int i = 0; i <= 6; i++) {
+        printf(">>> 第 %d/7 个: [%s]\n", i + 1, ac_key_names[i]);
+        cli_learn_single((uint8_t)i);
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+    printf("\n========== 学习完成! ==========\n\n");
+}
+
+static void cli_send_all(void)
+{
+    printf("依次发送所有已学编码...\n");
+    for (int i = 0; i <= 6; i++) {
+        printf("  索引 %d (%s): ", i, ac_key_names[i]);
+        printf(ir_send_stored_code((uint8_t)i) == 0 ? "OK\n" : "FAIL (未学习?)\n");
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+}
+
+static void cli_process(char *line)
+{
+    size_t len = strlen(line);
+    while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r')) line[--len] = '\0';
+    if (len == 0) return;
+
+    char *cmd = strtok(line, " ");
+    char *a1  = strtok(NULL, " ");
+    char *a2  = strtok(NULL, " ");
+    if (!cmd) return;
+
+    if (strcmp(cmd, "help") == 0) {
+        cli_help();
+    }
+    else if (strcmp(cmd, "learn") == 0 && a1) {
+        int idx = atoi(a1);
+        if (idx >= 0 && idx <= 6) cli_learn_single((uint8_t)idx);
+        else printf("用法: learn <0-6>\n");
+    }
+    else if (strcmp(cmd, "learn-all") == 0) {
+        cli_learn_all();
+    }
+    else if (strcmp(cmd, "exit") == 0) {
+        printf(ir_exit_learn() == 0 ? "已退出学习模式\n" : "退出失败\n");
+    }
+    else if (strcmp(cmd, "send") == 0 && a1) {
+        if (strcmp(a1, "all") == 0) cli_send_all();
+        else {
+            int idx = atoi(a1);
+            if (idx >= 0 && idx <= 6)
+                printf(ir_send_stored_code((uint8_t)idx) == 0 ?
+                       "已发送 索引=%d (%s)\n" : "发送失败! 请先学习\n",
+                       idx, ac_key_names[idx]);
+            else printf("用法: send <0-6> 或 send all\n");
+        }
+    }
+    else if (strcmp(cmd, "read") == 0 && a1) {
+        int idx = atoi(a1);
+        if (idx >= 0 && idx <= 6) {
+            uint8_t buf[512]; uint16_t out = 0;
+            if (ir_read_code((uint8_t)idx, buf, sizeof(buf), &out) == 0 && out > 0) {
+                printf("索引 %d (%s) %d 字节:\n  ", idx, ac_key_names[idx], out);
+                for (uint16_t i = 0; i < out; i++) {
+                    printf("%02X ", buf[i]);
+                    if ((i+1) % 32 == 0) printf("\n  ");
+                }
+                printf("\n");
+            } else printf("读取失败! 索引 %d 无数据\n", idx);
+        }
+    }
+    else if (strcmp(cmd, "ac") == 0) {
+        if (xSemaphoreTake(s_ac_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+            printf("空调状态: power=%s temp=%.0f mode=%d fan=%d swing=%s\n",
+                   s_ac_state.power ? "ON" : "OFF", s_ac_state.target_temp,
+                   s_ac_state.mode, s_ac_state.fan_speed,
+                   s_ac_state.swing ? "ON" : "OFF");
+            xSemaphoreGive(s_ac_mutex);
+        }
+    }
+    else if (strcmp(cmd, "pwron") == 0 && a1 && a2) {
+        int idx = atoi(a1), en = atoi(a2);
+        if (idx >= 0 && idx <= 6)
+            printf(ir_set_poweron_send((uint8_t)idx, (uint8_t)(en?1:0)) == 0 ?
+                   "索引 %d (%s): 上电发送已%s\n" : "设置失败!\n",
+                   idx, ac_key_names[idx], en ? "启用" : "取消");
+    }
+    else if (strcmp(cmd, "pwrshow") == 0) {
+        for (int i = 0; i <= 6; i++) {
+            uint8_t en = 0;
+            if (ir_get_poweron_send((uint8_t)i, &en) == 0)
+                printf("  索引 %d (%s): %s\n", i, ac_key_names[i], en ? "启用" : "未启用");
+        }
+        uint16_t d; if (ir_get_poweron_delay(&d) == 0) printf("  延时: %d 秒\n", d);
+    }
+    else if (strcmp(cmd, "pwrdelay") == 0 && a1) {
+        printf(ir_set_poweron_delay((uint16_t)atoi(a1)) == 0 ?
+               "延时已设为 %d 秒\n" : "设置失败!\n", atoi(a1));
+    }
+    else if (strcmp(cmd, "format") == 0) {
+        printf("清除所有编码... ");
+        printf(ir_format() == 0 ? "完成!\n" : "失败!\n");
+    }
+    else if (strcmp(cmd, "reset") == 0) {
+        printf("复位模块... ");
+        printf(ir_reset() == 0 ? "完成!\n" : "失败!\n");
+    }
+    else if (strcmp(cmd, "status") == 0) {
+        uint8_t addr = 0xFF;
+        if (ir_get_addr(&addr) == 0)
+            printf("模块地址: %02X\n", addr);
+        else printf("获取失败!\n");
+    }
+    else {
+        printf("未知命令: '%s', 输入 help 查看帮助\n", cmd);
+    }
+}
+
+static void cli_task(void *arg)
+{
+    char buf[256]; int pos = 0;
+    printf("\nIR> ");
+    fflush(stdout);
+
+    while (1) {
+        int ch = getchar();
+        if (ch == EOF) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
+
+        if (ch == '\n' || ch == '\r') {
+            printf("\n");
+            if (pos > 0) { buf[pos] = '\0'; cli_process(buf); pos = 0; }
+            printf("IR> ");
+            fflush(stdout);
+        } else if (ch == '\b' || ch == 0x7F) {
+            if (pos > 0) { pos--; printf("\b \b"); fflush(stdout); }
+        } else {
+            if (pos < (int)sizeof(buf) - 1) { buf[pos++] = (char)ch; putchar(ch); fflush(stdout); }
+        }
+    }
+}
+
 /* ======================== 主函数 ======================== */
 
 void app_main(void)
@@ -269,6 +475,9 @@ void app_main(void)
     xTaskCreate(http_task,      "http",      HTTP_TASK_STACK_SIZE,
                 NULL, HTTP_TASK_PRIORITY, NULL);
 #endif
+    xTaskCreate(cli_task,       "cli",       4096,
+                NULL, 5, NULL);
 
     ESP_LOGI("SYS", "========== 启动完成 ==========");
+    ESP_LOGI("SYS", "串口CLI就绪 — 输入 help 查看命令");
 }
