@@ -48,6 +48,8 @@ extern "C" {
 
 /* ======================== NVS 命名空间 & 键 ======================== */
 #define PAIR_NVS_NAMESPACE     "pairing"
+#define PAIR_NVS_CONFIG_VERSION  2   /* 配网配置版本号 (改结构后递增) */
+#define PAIR_NVS_KEY_CFG_VER    "cfgver"
 #define PAIR_NVS_KEY_SSID      "ssid"
 #define PAIR_NVS_KEY_PASS      "pass"
 #define PAIR_NVS_KEY_BROKER    "broker"

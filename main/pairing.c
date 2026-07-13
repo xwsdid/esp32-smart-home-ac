@@ -335,6 +335,16 @@ bool pairing_load_nvs(void)
         return false;
     }
 
+    /* 检查配网配置版本号: 旧版本作废, 回退默认值 */
+    uint8_t cfg_ver = 0;
+    nvs_get_u8(handle, PAIR_NVS_KEY_CFG_VER, &cfg_ver);
+    if (cfg_ver < PAIR_NVS_CONFIG_VERSION) {
+        ESP_LOGI(TAG_PAIR, "NVS config v%d < current v%d, using defaults",
+                 cfg_ver, PAIR_NVS_CONFIG_VERSION);
+        nvs_close(handle);
+        return false;
+    }
+
     uint8_t paired_flag = 0;
     err = nvs_get_u8(handle, PAIR_NVS_KEY_PAIRED, &paired_flag);
     if (err != ESP_OK || paired_flag != 1) {
@@ -404,6 +414,7 @@ static bool pairing_save_nvs(const pairing_config_t *cfg)
     nvs_set_str(handle, PAIR_NVS_KEY_CRYPTO,
                 cfg->crypto_sm4 ? "sm4" : "aes");
     nvs_set_str(handle, PAIR_NVS_KEY_TRANSPORT, cfg->transport);
+    nvs_set_u8(handle,  PAIR_NVS_KEY_CFG_VER, PAIR_NVS_CONFIG_VERSION);
     nvs_set_u8(handle,  PAIR_NVS_KEY_PAIRED, 1);
 
     err = nvs_commit(handle);
