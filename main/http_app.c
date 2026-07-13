@@ -158,7 +158,7 @@ static void process_cmd(const char *plain)
 
         char *mp = strstr(plain, "\"mode\":\"");
         if (mp) {
-            mp += 7;
+            mp += 8;
             if      (strncmp(mp, "cool", 4) == 0) target.mode = 0;
             else if (strncmp(mp, "heat", 4) == 0) target.mode = 1;
             else if (strncmp(mp, "fan",  3) == 0) target.mode = 2;

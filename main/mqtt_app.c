@@ -326,7 +326,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
 
                     char *mp = strstr((char *)rx_plain, "\"mode\":\"");
                     if (mp) {
-                        mp += 7;
+                        mp += 8;
                         if      (strncmp(mp, "cool", 4) == 0) target.mode = 0;
                         else if (strncmp(mp, "heat", 4) == 0) target.mode = 1;
                         else if (strncmp(mp, "fan",  3) == 0) target.mode = 2;
