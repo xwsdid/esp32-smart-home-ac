@@ -457,12 +457,37 @@ bool sm4_gcm_decrypt(const uint8_t *key,
         printf("SM4-GCM TAG mismatch! ct_len=%d\n", (int)cipher_len);
         printf("  key: "); for(int i=0;i<16;i++) printf("%02X",key[i]); printf("\n");
         printf("  iv:  "); for(int i=0;i<12;i++) printf("%02X",iv[i]); printf("\n");
-        printf("  ct0: "); for(int i=0;i<(cipher_len<32?cipher_len:32);i++) printf("%02X",ciphertext[i]); printf("\n");
-        printf("  J0:  "); for(int i=0;i<16;i++) printf("%02X",J0[i]); printf("\n");
         printf("  H:   "); for(int i=0;i<16;i++) printf("%02X",H[i]); printf("\n");
+        printf("  J0:  "); for(int i=0;i<16;i++) printf("%02X",J0[i]); printf("\n");
         printf("  encJ0:"); for(int i=0;i<16;i++) printf("%02X",enc_J0[i]); printf("\n");
         printf("  expect: "); for(int i=0;i<16;i++) printf("%02X",expected_tag[i]); printf("\n");
         printf("  actual: "); for(int i=0;i<16;i++) printf("%02X",tag[i]); printf("\n");
+        /* 详细GHASH追踪 */
+        {
+            uint8_t gh_trace[16];
+            memset(gh_trace, 0, 16);
+            /* 末块填充 */
+            size_t last_blk_start = (cipher_len / 16) * 16;
+            size_t last_blk_len = cipher_len - last_blk_start;
+            printf("  ctBlocks=%d lastLen=%d\n", (int)(cipher_len/16)+1, (int)last_blk_len);
+            uint8_t last_block[16] = {0};
+            memcpy(last_block, ciphertext + last_blk_start, last_blk_len);
+            printf("  lastBlk:"); for(int i=0;i<16;i++) printf("%02X",last_block[i]); printf("\n");
+            /* lengthBlock */
+            uint8_t lb[16] = {0};
+            uint64_t c_bits = (uint64_t)cipher_len * 8;
+            lb[8]  = (uint8_t)(c_bits >> 56);
+            lb[9]  = (uint8_t)(c_bits >> 48);
+            lb[10] = (uint8_t)(c_bits >> 40);
+            lb[11] = (uint8_t)(c_bits >> 32);
+            lb[12] = (uint8_t)(c_bits >> 24);
+            lb[13] = (uint8_t)(c_bits >> 16);
+            lb[14] = (uint8_t)(c_bits >> 8);
+            lb[15] = (uint8_t)(c_bits);
+            printf("  lenBlk:"); for(int i=0;i<16;i++) printf("%02X",lb[i]); printf("\n");
+            printf("  c_bits=%llu (0x%llX)\n",
+                   (unsigned long long)c_bits, (unsigned long long)c_bits);
+        }
         return false;
     }
 
