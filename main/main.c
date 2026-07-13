@@ -177,11 +177,8 @@ void app_main(void)
     /* 0b. 串口 debug */
     dbg_uart_init();
 
-    /* 0c. 根据配网配置设置初始协议模式和加密模式 */
-    if (strcmp(g_pairing_config.transport, "http") == 0)
-        g_proto_mode = PROTO_MODE_HTTP_ONLY;
-    else
-        g_proto_mode = PROTO_MODE_MQTT_ONLY;
+    /* 0c. AC控制器默认MQTT (忽略配网transport字段, 空调板不走HTTP) */
+    g_proto_mode = PROTO_MODE_MQTT_ONLY;
     crypto_set_mode(g_pairing_config.crypto_sm4);
 
     /* 1. 互斥锁 */
@@ -241,7 +238,8 @@ void app_main(void)
     /* 6. 任务 */
     ESP_LOGI("SYS", "--- 任务 ---");
     ESP_LOGI("SYS", "WiFi SSID : %s", g_pairing_config.wifi_ssid);
-    ESP_LOGI("SYS", "协议传输  : %s", g_pairing_config.transport);
+    ESP_LOGI("SYS", "协议传输  : %s (强制MQTT)",
+             g_proto_mode == PROTO_MODE_MQTT_ONLY ? "MQTT" : "HTTP");
     ESP_LOGI("SYS", "MQTT      : %s (%s, TLS:%s)",
              g_pairing_config.broker_url,
              PROTO_ENABLE_MQTT ? "ON" : "OFF",
