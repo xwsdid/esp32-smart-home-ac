@@ -201,9 +201,10 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                 rx_plain[rx_plain_len] = '\0';
                 ESP_LOGI(TAG_MQTT, "解密成功! 明文: %s", rx_plain);
 
-                /* 跳过自己发出的ACK (订阅esp32/ac后会收到自己的ACK) */
-                if (strstr((char *)rx_plain, "\"type\":\"ack\"") != NULL) {
-                    ESP_LOGD(TAG_MQTT, "跳过自己的ACK");
+                /* 过滤自己的回显: ACK / Boot / Key ACK (订阅esp32/ac后会收到) */
+                if (strstr((char *)rx_plain, "\"type\":\"ack\"") != NULL ||
+                    strstr((char *)rx_plain, "\"type\":\"boot\"") != NULL) {
+                    ESP_LOGD(TAG_MQTT, "跳过自己的消息(type=ack/boot), 防ACK循环");
                     break;
                 }
 
