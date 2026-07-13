@@ -106,6 +106,10 @@ static void process_cmd(const char *plain)
 {
     ESP_LOGI(TAG_HTTP, "HTTP解密成功 [%s]: %s",
              crypto_get_mode()?"SM4":"AES", plain);
+    ESP_LOGI(TAG_HTTP, "[CMD] crypto=%s epoch=%d keySource=%s",
+             crypto_get_mode() ? "SM4" : "AES",
+             key_layer_get_epoch(),
+             key_layer_get_epoch() > 0 ? "dynamic" : "static");
 
     /* ---- proto 切换 ---- */
     if (strstr(plain, "\"cmd\":\"proto\"")) {

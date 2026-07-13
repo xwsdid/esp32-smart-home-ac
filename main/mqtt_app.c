@@ -200,6 +200,10 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                                          rx_plain, &rx_plain_len)) {
                 rx_plain[rx_plain_len] = '\0';
                 ESP_LOGI(TAG_MQTT, "解密成功! 明文: %s", rx_plain);
+                ESP_LOGI(TAG_MQTT, "[CMD] crypto=%s epoch=%d keySource=%s",
+                         crypto_get_mode() ? "SM4" : "AES",
+                         key_layer_get_epoch(),
+                         key_layer_get_epoch() > 0 ? "dynamic" : "static");
 
                 /* 过滤自己的回显: ACK / Boot / Key ACK (订阅esp32/ac后会收到) */
                 if (strstr((char *)rx_plain, "\"type\":\"ack\"") != NULL ||
