@@ -86,38 +86,43 @@ static void ac_send_key(ac_key_index_t key, int delay_ms)
 void ac_apply_state(const ac_state_t *target)
 {
     ac_state_t cur = s_ac_state;  /* 快照当前状态 */
+    ESP_LOGI(TAG_IR, "AC apply: cur(power=%d,temp=%.0f,mode=%d) -> "
+             "tgt(power=%d,temp=%.0f,mode=%d)",
+             cur.power, cur.target_temp, cur.mode,
+             target->power, target->target_temp, target->mode);
 
-    /* ---- 电源 ---- */
-    if (target->power != cur.power) {
-        ac_send_key(AC_KEY_POWER, 500);
-        cur.power = target->power;
-        if (!target->power) {
-            /* 关机: 其他状态不发送, 直接更新并返回 */
-            memcpy(&s_ac_state, &cur, sizeof(cur));
-            s_ac_state.timestamp = xTaskGetTickCount();
-            return;
-        }
+    /* ---- 开关机 (独立键: 0=关机, 6=开机) ---- */
+    if (target->power == 1 && cur.power == 0) {
+        /* 需要开机 */
+        ac_send_key(AC_KEY_ON, 500);
+        cur.power = 1;
+    }
+    if (target->power == 0 && cur.power == 1) {
+        /* 需要关机 */
+        ac_send_key(AC_KEY_OFF, 500);
+        cur.power = 0;
+        memcpy(&s_ac_state, &cur, sizeof(cur));
+        s_ac_state.timestamp = xTaskGetTickCount();
+        return;
     }
 
-    if (!target->power) {
-        /* 目标关机但当前已关机, 不做任何操作 */
+    /* 如果关机状态, 先开机再调参数 */
+    if (!cur.power) {
         memcpy(&s_ac_state, &cur, sizeof(cur));
         return;
     }
 
-    /* ---- 开机状态下的参数调整 ---- */
-
-    /* 模式切换 (循环按直到命中) */
+    /* ---- 模式切换 (制冷/制热是独立键) ---- */
     if (target->mode != cur.mode) {
-        /* 最坏情况按 3 次 (4种模式循环) */
-        for (int i = 0; i < 3; i++) {
-            ac_send_key(AC_KEY_MODE, 300);
-            cur.mode = (cur.mode + 1) % 4;
-            if (cur.mode == target->mode) break;
-        }
+        if (target->mode == 0)      /* 制冷 */
+            ac_send_key(AC_KEY_COOL, 500);
+        else if (target->mode == 1) /* 制热 */
+            ac_send_key(AC_KEY_HEAT, 500);
+        /* mode=2(送风)/3(除湿) 未学习, 忽略 */
+        cur.mode = target->mode;
     }
 
-    /* 温度调整 */
+    /* ---- 温度调整 ---- */
     if (target->target_temp != cur.target_temp) {
         int diff = (int)(target->target_temp - cur.target_temp);
         ac_key_index_t key = (diff > 0) ? AC_KEY_TEMP_UP : AC_KEY_TEMP_DN;
@@ -126,21 +131,6 @@ void ac_apply_state(const ac_state_t *target)
             ac_send_key(key, 300);
         }
         cur.target_temp = target->target_temp;
-    }
-
-    /* 风速 */
-    if (target->fan_speed != cur.fan_speed) {
-        for (int i = 0; i < 3; i++) {
-            ac_send_key(AC_KEY_FAN, 300);
-            cur.fan_speed = (cur.fan_speed + 1) % 4;
-            if (cur.fan_speed == target->fan_speed) break;
-        }
-    }
-
-    /* 摆风 */
-    if (target->swing != cur.swing) {
-        ac_send_key(AC_KEY_SWING, 300);
-        cur.swing = target->swing;
     }
 
     /* 保存新状态 */
