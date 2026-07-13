@@ -286,7 +286,7 @@ static void gf128_mul(uint8_t *X, const uint8_t *Y) {
     memcpy(V, Y, 16);
     memset(Z, 0, 16);
     for (i = 0; i < 128; i++) {
-        if (X[i >> 3] & (1 << (i & 7))) {
+        if (X[i >> 3] & (1 << (7 - (i & 7)))) {
             for (j = 0; j < 16; j++)
                 Z[j] ^= V[j];
         }
