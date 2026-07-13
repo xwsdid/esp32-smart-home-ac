@@ -439,7 +439,12 @@ bool sm4_gcm_decrypt(const uint8_t *key,
     ghash(H, NULL, 0, ciphertext, cipher_len, expected_tag);
     for (int j = 0; j < 16; j++) expected_tag[j] ^= enc_J0[j];
 
-    if (memcmp(expected_tag, tag, 16) != 0) return false;
+    if (memcmp(expected_tag, tag, 16) != 0) {
+        printf("SM4-GCM TAG mismatch! ct_len=%d\n", (int)cipher_len);
+        printf("  expect: "); for(int i=0;i<16;i++) printf("%02X",expected_tag[i]); printf("\n");
+        printf("  actual: "); for(int i=0;i<16;i++) printf("%02X",tag[i]); printf("\n");
+        return false;
+    }
 
     /* 4. CTR 解密: 第一块 counter = inc32(J0) */
     uint8_t counter[16];
