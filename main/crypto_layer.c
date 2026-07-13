@@ -34,25 +34,39 @@ static uint8_t g_static_sm4_key[16] = {
 bool sm4_gcm_decrypt(const uint8_t *key, const uint8_t *ct, size_t ct_len,
                       const uint8_t *iv, const uint8_t *tag, uint8_t *pt);
 
-/* 解密容错: 先试动态密钥, 失败试静态密钥 */
+/* 解密容错: 动态key失败→静态key→对端算法动态→对端算法静态 */
 bool crypto_decrypt_fallback(const uint8_t *ct, size_t ct_len,
                              const uint8_t *iv, size_t iv_len,
                              const uint8_t *tag, size_t tag_len,
                              uint8_t *pt, size_t *pt_len) {
-    /* 尝试当前密钥 */
+    /* 1. 当前算法 + 动态key */
     if (crypto_aes_decrypt(ct, ct_len, iv, iv_len, tag, tag_len, pt, pt_len))
         return true;
-    /* 失败: 回退静态密钥 */
-    ESP_LOGW(TAG_CRYPTO, "当前key解密失败, 回退静态key (epoch=外部)");
+
+    /* 2. 当前算法 + 静态key */
+    ESP_LOGW(TAG_CRYPTO, "动态key失败, 尝试当前算法静态key");
     if (g_sm4_mode) {
         if (sm4_gcm_decrypt(g_static_sm4_key, ct, ct_len, iv, tag, pt)) {
             *pt_len = ct_len;
-            ESP_LOGW(TAG_CRYPTO, "keySource=static (fallback ok, 请大禹重新ECDH)");
+            ESP_LOGW(TAG_CRYPTO, "SM4 static fallback OK");
             return true;
         }
-    } else {
-        /* AES回退需要PSA旧密钥, 这里先只支持SM4回退 */
     }
+
+    /* 3. 对端算法 + 动态key */
+    ESP_LOGW(TAG_CRYPTO, "尝试对端算法...");
+    {
+        bool saved = g_sm4_mode;
+        g_sm4_mode = !saved;
+        bool ok = crypto_aes_decrypt(ct, ct_len, iv, iv_len, tag, tag_len, pt, pt_len);
+        g_sm4_mode = saved;  /* 无论成败都恢复 */
+        if (ok) {
+            *pt_len = ct_len;
+            ESP_LOGW(TAG_CRYPTO, "%s dynamic fallback OK", saved ? "AES" : "SM4");
+            return true;
+        }
+    }
+
     return false;
 }
 
