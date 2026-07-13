@@ -455,6 +455,12 @@ bool sm4_gcm_decrypt(const uint8_t *key,
 
     if (memcmp(expected_tag, tag, 16) != 0) {
         printf("SM4-GCM TAG mismatch! ct_len=%d\n", (int)cipher_len);
+        printf("  key: "); for(int i=0;i<16;i++) printf("%02X",key[i]); printf("\n");
+        printf("  iv:  "); for(int i=0;i<12;i++) printf("%02X",iv[i]); printf("\n");
+        printf("  ct0: "); for(int i=0;i<(cipher_len<32?cipher_len:32);i++) printf("%02X",ciphertext[i]); printf("\n");
+        printf("  J0:  "); for(int i=0;i<16;i++) printf("%02X",J0[i]); printf("\n");
+        printf("  H:   "); for(int i=0;i<16;i++) printf("%02X",H[i]); printf("\n");
+        printf("  encJ0:"); for(int i=0;i<16;i++) printf("%02X",enc_J0[i]); printf("\n");
         printf("  expect: "); for(int i=0;i<16;i++) printf("%02X",expected_tag[i]); printf("\n");
         printf("  actual: "); for(int i=0;i<16;i++) printf("%02X",tag[i]); printf("\n");
         return false;
