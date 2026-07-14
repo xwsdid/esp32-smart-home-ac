@@ -48,7 +48,7 @@ extern "C" {
 
 /* ======================== NVS 命名空间 & 键 ======================== */
 #define PAIR_NVS_NAMESPACE     "pairing"
-#define PAIR_NVS_CONFIG_VERSION  2   /* 配网配置版本号 (改结构后递增) */
+#define PAIR_NVS_CONFIG_VERSION  3   /* v3: 强制默认MQTT+SM4启动 */
 #define PAIR_NVS_KEY_CFG_VER    "cfgver"
 #define PAIR_NVS_KEY_SSID      "ssid"
 #define PAIR_NVS_KEY_PASS      "pass"

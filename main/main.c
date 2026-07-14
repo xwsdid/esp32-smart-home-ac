@@ -177,12 +177,9 @@ void app_main(void)
     /* 0b. 串口 debug */
     dbg_uart_init();
 
-    /* 0c. 根据配网配置设置初始协议模式和加密模式 */
-    if (strcmp(g_pairing_config.transport, "http") == 0)
-        g_proto_mode = PROTO_MODE_HTTP_ONLY;
-    else
-        g_proto_mode = PROTO_MODE_MQTT_ONLY;
-    crypto_set_mode(g_pairing_config.crypto_sm4);
+    /* 0c. 默认MQTT+SM4, 后续可切换 */
+    g_proto_mode = PROTO_MODE_MQTT_ONLY;
+    crypto_set_mode(true);  /* true=SM4 */
 
     /* 1. 互斥锁 */
     s_sys_mutex = xSemaphoreCreateMutex();
