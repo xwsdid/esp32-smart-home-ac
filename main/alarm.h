@@ -36,7 +36,8 @@ extern SemaphoreHandle_t    s_alarm_mutex;
 
 /* ---- API ---- */
 void alarm_init(void);
-void alarm_read(void);        /* 读传感器 + 阈值判断 + 蜂鸣器控制 */
-bool alarm_check_and_send(void); /* 检测状态变化, 有变化时返回 true (由MQTT/HTTP task调用上报) */
+void alarm_read(void);        /* 读传感器 + 阈值判断 */
+bool alarm_check_and_send(void); /* 检测上升沿, 触发蜂鸣器+上报alarm事件 */
+int  alarm_clear(void);          /* 大禹发指令解除报警: 关蜂鸣器+清状态 */
 
 #endif

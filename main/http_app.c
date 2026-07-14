@@ -215,6 +215,20 @@ static void process_cmd(const char *plain)
         send_http_ack_raw(ack);
     }
 
+    /* ---- 报警解除指令 ---- */
+    else if (strstr(plain, "\"cmd\":\"alarm\"") && strstr(plain, "\"action\":\"off\"")) {
+        int seq = 0;
+        char *sq = strstr(plain, "\"seq\":");
+        if (sq) seq = atoi(sq + 6);
+        alarm_clear();
+        char ack[128];
+        snprintf(ack, sizeof(ack),
+            "{\"type\":\"ack\",\"cmd\":\"alarm\",\"ok\":true,"
+            "\"action\":\"off\",\"msg\":\"alarm cleared\",\"seq\":%d}", seq);
+        send_http_ack_raw(ack);
+        ESP_LOGI(TAG_HTTP, "报警解除 ACK 已发送");
+    }
+
     /* ---- IR 学习/发送/管理指令 ---- */
     else if (strstr(plain, "\"cmd\":\"ir\"")) {
         char *akp = strstr(plain, "\"action\":\"");

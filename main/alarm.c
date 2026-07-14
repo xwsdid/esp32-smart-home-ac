@@ -87,7 +87,10 @@ void alarm_read(void)
 
 /**
  * @brief 检测报警状态变化 (边缘触发)
- * @return true=状态有变化, 需要上报 alarm 事件
+ * @return true=上升沿触发, 需要上报 alarm 事件给大禹
+ *
+ * 上升沿: 打开蜂鸣器 + 发送 alarm 事件
+ * 下降沿: 只发状态更新, 蜂鸣器保持 (等大禹发解除指令才能关)
  */
 bool alarm_check_and_send(void)
 {
@@ -100,30 +103,23 @@ bool alarm_check_and_send(void)
         /* 烟雾: 上升沿触发 */
         if (smoke && !s_last_smoke_alarm) {
             ESP_LOGW(TAG, "!!! 烟雾报警触发 !!!");
-            gpio_set_level(BUZZER_GPIO, 1);
+            gpio_set_level(BUZZER_GPIO, 1);  /* 立即响 */
             changed = true;
         }
-        /* 烟雾: 下降沿恢复 */
+        /* 烟雾: 下降沿 (仅日志, 蜂鸣器等大禹解除) */
         if (!smoke && s_last_smoke_alarm) {
-            ESP_LOGI(TAG, "烟雾报警解除");
-            changed = true;
+            ESP_LOGI(TAG, "烟雾传感器恢复, 等待大禹解除指令");
         }
 
         /* 水浸: 上升沿触发 */
         if (water && !s_last_water_alarm) {
             ESP_LOGW(TAG, "!!! 水浸报警触发 !!!");
-            gpio_set_level(BUZZER_GPIO, 1);
+            gpio_set_level(BUZZER_GPIO, 1);  /* 立即响 */
             changed = true;
         }
-        /* 水浸: 下降沿恢复 */
+        /* 水浸: 下降沿 (仅日志, 蜂鸣器等大禹解除) */
         if (!water && s_last_water_alarm) {
-            ESP_LOGI(TAG, "水浸报警解除");
-            changed = true;
-        }
-
-        /* 所有报警都解除了就关蜂鸣器 */
-        if (!smoke && !water) {
-            gpio_set_level(BUZZER_GPIO, 0);
+            ESP_LOGI(TAG, "水浸传感器恢复, 等待大禹解除指令");
         }
 
         s_last_smoke_alarm = smoke;
@@ -132,4 +128,21 @@ bool alarm_check_and_send(void)
     }
 
     return changed;
+}
+
+/**
+ * @brief 大禹发指令解除报警 — 关蜂鸣器 + 清报警状态
+ */
+int alarm_clear(void)
+{
+    gpio_set_level(BUZZER_GPIO, 0);
+    if (xSemaphoreTake(s_alarm_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        s_last_smoke_alarm = false;
+        s_last_water_alarm = false;
+        s_alarm_data.smoke_alarm = false;
+        s_alarm_data.water_alarm = false;
+        xSemaphoreGive(s_alarm_mutex);
+    }
+    ESP_LOGI(TAG, "报警已解除, 蜂鸣器关闭");
+    return 0;
 }

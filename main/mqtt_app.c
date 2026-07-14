@@ -398,6 +398,21 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                     }
                 }
 
+                /* ======== 报警解除指令 ======== */
+                else if (strstr((char *)rx_plain, "\"cmd\":\"alarm\"")) {
+                    int seq = 0;
+                    char *sq = strstr((char *)rx_plain, "\"seq\":");
+                    if (sq) seq = atoi(sq + 6);
+
+                    alarm_clear();
+                    char ack[128];
+                    int alen = snprintf(ack, sizeof(ack),
+                        "{\"type\":\"ack\",\"cmd\":\"alarm\",\"ok\":true,"
+                        "\"action\":\"off\",\"msg\":\"alarm cleared\",\"seq\":%d}", seq);
+                    mqtt_publish_encrypted(ack, alen, 1);
+                    ESP_LOGI(TAG_MQTT, "报警解除 ACK 已发送");
+                }
+
                 /* ======== IR 学习/发送/管理指令 ======== */
                 else if (strstr((char *)rx_plain, "\"cmd\":\"ir\"")) {
                     char *akp = strstr((char *)rx_plain, "\"action\":\"");
