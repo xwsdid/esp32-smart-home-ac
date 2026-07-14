@@ -55,4 +55,8 @@ void alarm_read(void)
         s_alarm_data.water_voltage = v;
         xSemaphoreGive(s_alarm_mutex);
     }
+
+    ESP_LOGI(TAG, "上报: smoke raw=%d %.2fV | water raw=%d %.2fV",
+             s_alarm_data.smoke_raw, s_alarm_data.smoke_voltage,
+             s_alarm_data.water_raw, s_alarm_data.water_voltage);
 }
