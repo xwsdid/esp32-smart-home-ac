@@ -740,13 +740,13 @@ void mqtt_task(void *pvParameters)
         }
 
         /* ---- 构造 AC + 报警 JSON ---- */
-        char json_buf[400];
+        char json_buf[512];
         int json_len = snprintf(json_buf, sizeof(json_buf),
             "{\"proto\":\"mqtt\",\"dev\":\"%s\","
             "\"power\":%s,\"temp\":%.0f,\"mode\":\"%s\","
             "\"fan\":\"%s\",\"swing\":%s,"
-            "\"smoke\":{\"raw\":%d,\"voltage\":%.2f},"
-            "\"water\":{\"raw\":%d,\"voltage\":%.2f}}",
+            "\"smoke\":{\"raw\":%d,\"voltage\":%.2f,\"alarm\":%s},"
+            "\"water\":{\"raw\":%d,\"voltage\":%.2f,\"alarm\":%s}}",
             DEVICE_ID(),
             cur.power ? "true" : "false",
             cur.target_temp,
@@ -756,7 +756,9 @@ void mqtt_task(void *pvParameters)
             cur.fan_speed == 2 ? "mid" : "high",
             cur.swing ? "true" : "false",
             alm.smoke_raw, alm.smoke_voltage,
-            alm.water_raw, alm.water_voltage);
+            alm.smoke_alarm ? "true" : "false",
+            alm.water_raw, alm.water_voltage,
+            alm.water_alarm ? "true" : "false");
 
         int publish_len = 0;
         uint8_t publish_buf[300];
