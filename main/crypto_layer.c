@@ -338,7 +338,6 @@ static void ghash(const uint8_t *H, const uint8_t *A, size_t a_len,
         for (int j = 0; j < 16; j++) Y[j] ^= tmp[j];
         bit_reflect_block(Y);
         gf128_mul(Y, H);
-        bit_reflect_block(Y);
     }
 
     /* Process ciphertext */
@@ -349,7 +348,6 @@ static void ghash(const uint8_t *H, const uint8_t *A, size_t a_len,
         for (int j = 0; j < 16; j++) Y[j] ^= tmp[j];
         bit_reflect_block(Y);
         gf128_mul(Y, H);
-        bit_reflect_block(Y);
     }
 
     /* Process lengths: [a_len*8]64 || [c_len*8]64 */
@@ -376,7 +374,6 @@ static void ghash(const uint8_t *H, const uint8_t *A, size_t a_len,
     for (int j = 0; j < 16; j++) Y[j] ^= len_block[j];
     bit_reflect_block(Y);
     gf128_mul(Y, H);
-    bit_reflect_block(Y);
 }
 
 /* ======================== SM4-GCM 加密/解密 ======================== */
