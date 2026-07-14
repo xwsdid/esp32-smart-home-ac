@@ -102,32 +102,33 @@ void alarm_read(void)
  */
 bool alarm_check_and_send(void)
 {
-    bool changed = false;
+    bool send_alarm = false;
 
     if (xSemaphoreTake(s_alarm_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         bool smoke = s_alarm_data.smoke_alarm;
         bool water = s_alarm_data.water_alarm;
 
-        /* 烟雾: 上升沿触发 (raw > THRES) */
+        /* 烟雾: 上升沿 → 响蜂鸣器 */
         if (smoke && !s_last_smoke_alarm) {
             ESP_LOGW(TAG, "!!! 烟雾报警触发 !!! (raw=%d)", s_alarm_data.smoke_raw);
             gpio_set_level(BUZZER_GPIO, 1);
-            changed = true;
         }
-        /* 烟雾: 下降沿 + 回差 (仅日志) */
         if (!smoke && s_last_smoke_alarm) {
             ESP_LOGI(TAG, "烟雾恢复, 等待大禹解除 (raw=%d)", s_alarm_data.smoke_raw);
         }
 
-        /* 水浸: 上升沿触发 (raw < THRES) */
+        /* 水浸: 上升沿 → 响蜂鸣器 */
         if (water && !s_last_water_alarm) {
             ESP_LOGW(TAG, "!!! 水浸报警触发 !!! (raw=%d)", s_alarm_data.water_raw);
             gpio_set_level(BUZZER_GPIO, 1);
-            changed = true;
         }
-        /* 水浸: 下降沿 + 回差 (仅日志) */
         if (!water && s_last_water_alarm) {
             ESP_LOGI(TAG, "水浸恢复, 等待大禹解除 (raw=%d)", s_alarm_data.water_raw);
+        }
+
+        /* 只要任一报警持续中, 就持续发 alarm 事件 */
+        if (smoke || water) {
+            send_alarm = true;
         }
 
         s_last_smoke_alarm = smoke;
@@ -135,7 +136,7 @@ bool alarm_check_and_send(void)
         xSemaphoreGive(s_alarm_mutex);
     }
 
-    return changed;
+    return send_alarm;
 }
 
 /**
