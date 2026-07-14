@@ -17,6 +17,7 @@ esp_mqtt_client_handle_t s_mqtt_client = NULL;
 char s_broker_ip[32] = "192.168.3.5";
 int s_broker_port = 1883;
 int g_proto_mode = PROTO_MODE_MQTT_ONLY;
+adc_oneshot_unit_handle_t s_adc1_handle = NULL;
 
 /* ======================== 调试串口输出 ======================== */
 
@@ -46,6 +47,41 @@ void dbg_uart_printf(const char *fmt, ...)
         uart_write_bytes(DBG_UART_PORT, buf, len);
     }
 #endif
+}
+
+/* ======================== 传感器 ADC ======================== */
+
+static void sensor_adc_init(void)
+{
+    adc_oneshot_unit_init_cfg_t unit_cfg = {
+        .unit_id = ADC_UNIT_1,
+        .clk_src = ADC_DIGI_CLK_SRC_DEFAULT,
+        .ulp_mode = ADC_ULP_MODE_DISABLE,
+    };
+    adc_oneshot_new_unit(&unit_cfg, &s_adc1_handle);
+
+    adc_oneshot_chan_cfg_t chan_cfg = {
+        .atten = ADC_ATTEN_DB_12,
+        .bitwidth = ADC_BITWIDTH_12,
+    };
+    adc_oneshot_config_channel(s_adc1_handle, SMOKE_ADC_CHANNEL, &chan_cfg);
+    adc_oneshot_config_channel(s_adc1_handle, WATER_ADC_CHANNEL, &chan_cfg);
+
+    ESP_LOGI("SYS", "ADC1 OK: smoke=GPIO%d water=GPIO%d", SMOKE_GPIO, WATER_GPIO);
+}
+
+void sensor_read_and_print(void)
+{
+    int raw;
+    float voltage;
+
+    adc_oneshot_read(s_adc1_handle, SMOKE_ADC_CHANNEL, &raw);
+    voltage = (raw / 4095.0f) * 3.3f;
+    printf("[smoke] ADC: %d, Voltage: %.2fV\n", raw, voltage);
+
+    adc_oneshot_read(s_adc1_handle, WATER_ADC_CHANNEL, &raw);
+    voltage = (raw / 4095.0f) * 3.3f;
+    printf("[water] ADC: %d, Voltage: %.2fV\n", raw, voltage);
 }
 
 /* ======================== AC 状态初始化 ======================== */
@@ -215,6 +251,9 @@ void app_main(void)
     } else {
         ESP_LOGE("SYS", "红外模块初始化失败! 检查接线");
     }
+
+    /* 3b. 传感器 ADC 初始化 */
+    sensor_adc_init();
 
     /* 4. WiFi */
     ESP_LOGI("SYS", "--- WiFi ---");

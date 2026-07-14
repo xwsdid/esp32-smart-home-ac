@@ -748,6 +748,9 @@ void mqtt_task(void *pvParameters)
             }
         }
 
+        /* ---- 传感器读取 (烟雾 + 水浸) ---- */
+        sensor_read_and_print();
+
         vTaskDelay(pdMS_TO_TICKS(TASK_LOOP_INTERVAL_MS));
     }
 }

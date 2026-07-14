@@ -26,6 +26,16 @@
 #include "pairing.h"
 #include "ir_learning.h"
 #include "esp_random.h"
+#include "esp_adc/adc_oneshot.h"
+
+/* ======================== 传感器 ADC 引脚 ======================== */
+#define SMOKE_ADC_CHANNEL       ADC_CHANNEL_3   /* GPIO4, ADC1_CH3, 烟雾传感器 */
+#define WATER_ADC_CHANNEL       ADC_CHANNEL_4   /* GPIO5, ADC1_CH4, 水浸传感器 */
+#define SMOKE_GPIO              4
+#define WATER_GPIO              5
+
+extern adc_oneshot_unit_handle_t s_adc1_handle;
+void sensor_read_and_print(void);
 
 /* ======================== WiFi 配置 ======================== */
 /* SSID/Password 运行时来自 g_pairing_config (NVS 或 配网或 默认值) */
