@@ -18,8 +18,8 @@
 #define BUZZER_GPIO             18              /* 蜂鸣器 */
 
 /* ---- 阈值 (ADC 原始值, 0-4095, 12bit) ---- */
-#define SMOKE_THRESHOLD_RAW     2500    /* 烟雾超过此值触发报警 */
-#define WATER_THRESHOLD_RAW     2000    /* 水浸超过此值触发报警 */
+#define SMOKE_THRESHOLD_RAW     2000    /* 烟雾: raw>2000 触发 (活性高) */
+#define WATER_THRESHOLD_RAW     2000    /* 水浸: 0<raw<2000 触发 (活性低) */
 
 /* ---- 报警数据 ---- */
 typedef struct {

@@ -74,7 +74,7 @@ void alarm_read(void)
     if (xSemaphoreTake(s_alarm_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         s_alarm_data.water_raw     = raw;
         s_alarm_data.water_voltage = v;
-        s_alarm_data.water_alarm   = (raw > WATER_THRESHOLD_RAW);
+        s_alarm_data.water_alarm   = (raw > 0 && raw < WATER_THRESHOLD_RAW);  /* 低电平触发 */
         xSemaphoreGive(s_alarm_mutex);
     }
 
