@@ -368,6 +368,9 @@ void http_task(void *pvParameters)
     int poll_seq = 0;
 
     while (1) {
+        /* 传感器读取 — 两种模式都执行 */
+        alarm_read();
+
         if (g_proto_mode == PROTO_MODE_MQTT_ONLY) {
             vTaskDelay(pdMS_TO_TICKS(TASK_LOOP_INTERVAL_MS));
             continue;
@@ -383,12 +386,23 @@ void http_task(void *pvParameters)
             continue;
         }
 
-        /* ---- 加密 AC 状态 JSON ---- */
-        char json_buf[256];
+        /* ---- 读取报警数据 ---- */
+        alarm_data_t alm;
+        if (xSemaphoreTake(s_alarm_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+            memcpy(&alm, &s_alarm_data, sizeof(alm));
+            xSemaphoreGive(s_alarm_mutex);
+        } else {
+            memset(&alm, 0, sizeof(alm));
+        }
+
+        /* ---- 加密 AC + 报警 JSON ---- */
+        char json_buf[400];
         int json_len = snprintf(json_buf, sizeof(json_buf),
             "{\"proto\":\"http\",\"dev\":\"%s\","
             "\"power\":%s,\"temp\":%.0f,\"mode\":\"%s\","
-            "\"fan\":\"%s\",\"swing\":%s}",
+            "\"fan\":\"%s\",\"swing\":%s,"
+            "\"smoke\":{\"raw\":%d,\"voltage\":%.2f},"
+            "\"water\":{\"raw\":%d,\"voltage\":%.2f}}",
             DEVICE_ID(),
             cur.power ? "true" : "false",
             cur.target_temp,
@@ -396,7 +410,9 @@ void http_task(void *pvParameters)
             cur.mode == 2 ? "fan" : "dry",
             cur.fan_speed == 0 ? "auto" : cur.fan_speed == 1 ? "low" :
             cur.fan_speed == 2 ? "mid" : "high",
-            cur.swing ? "true" : "false");
+            cur.swing ? "true" : "false",
+            alm.smoke_raw, alm.smoke_voltage,
+            alm.water_raw, alm.water_voltage);
 
         uint8_t iv[AES_IV_LEN], ct[256], tag[AES_TAG_LEN];
         size_t ct_len = 0;

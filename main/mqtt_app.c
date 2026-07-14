@@ -592,6 +592,9 @@ void mqtt_task(void *pvParameters)
     bool mqtt_idle = false;
 
     while (1) {
+        /* 传感器读取 — 两种模式都执行 */
+        alarm_read();
+
         /* HTTP 模式: 断开 MQTT, 休眠等待切回 */
         if (g_proto_mode == PROTO_MODE_HTTP_ONLY) {
             if (!mqtt_idle) {
@@ -690,12 +693,23 @@ void mqtt_task(void *pvParameters)
             continue;
         }
 
-        /* ---- 构造 AC 状态 JSON ---- */
-        char json_buf[256];
+        /* ---- 读取报警数据 ---- */
+        alarm_data_t alm;
+        if (xSemaphoreTake(s_alarm_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+            memcpy(&alm, &s_alarm_data, sizeof(alm));
+            xSemaphoreGive(s_alarm_mutex);
+        } else {
+            memset(&alm, 0, sizeof(alm));
+        }
+
+        /* ---- 构造 AC + 报警 JSON ---- */
+        char json_buf[400];
         int json_len = snprintf(json_buf, sizeof(json_buf),
             "{\"proto\":\"mqtt\",\"dev\":\"%s\","
             "\"power\":%s,\"temp\":%.0f,\"mode\":\"%s\","
-            "\"fan\":\"%s\",\"swing\":%s}",
+            "\"fan\":\"%s\",\"swing\":%s,"
+            "\"smoke\":{\"raw\":%d,\"voltage\":%.2f},"
+            "\"water\":{\"raw\":%d,\"voltage\":%.2f}}",
             DEVICE_ID(),
             cur.power ? "true" : "false",
             cur.target_temp,
@@ -703,7 +717,9 @@ void mqtt_task(void *pvParameters)
             cur.mode == 2 ? "fan" : "dry",
             cur.fan_speed == 0 ? "auto" : cur.fan_speed == 1 ? "low" :
             cur.fan_speed == 2 ? "mid" : "high",
-            cur.swing ? "true" : "false");
+            cur.swing ? "true" : "false",
+            alm.smoke_raw, alm.smoke_voltage,
+            alm.water_raw, alm.water_voltage);
 
         int publish_len = 0;
         uint8_t publish_buf[300];
@@ -747,9 +763,6 @@ void mqtt_task(void *pvParameters)
                          publish_len);
             }
         }
-
-        /* ---- 传感器读取 (烟雾 + 水浸) ---- */
-        sensor_read_and_print();
 
         vTaskDelay(pdMS_TO_TICKS(TASK_LOOP_INTERVAL_MS));
     }
