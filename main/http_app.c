@@ -470,9 +470,14 @@ void http_task(void *pvParameters)
                     if (b64e) {
                         *b64e = '\0';
                         int b64len = strlen(b64s);
+                        int b64len_orig = b64len;
                         while (b64len % 4) { b64s[b64len] = '='; b64len++; }
                         uint8_t *dec = malloc(b64len);
                         int dlen = base64_decode(b64s, b64len, dec, b64len);
+                        ESP_LOGI(TAG_HTTP, "b64(%d->%d) dec=%d ",
+                                 b64len_orig, b64len, dlen);
+                        /* 打印完整64字节hex供对齐 */
+                        printf("  DEC: "); for(int i=0;i<dlen&&i<80;i++) printf("%02X",dec[i]); printf("\n");
                         if (dlen >= 29) {
                             const uint8_t *ivp = dec, *tgp = dec + AES_IV_LEN;
                             const uint8_t *ctp = dec + AES_IV_LEN + AES_TAG_LEN;
