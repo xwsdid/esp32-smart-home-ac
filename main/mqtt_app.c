@@ -595,6 +595,28 @@ void mqtt_task(void *pvParameters)
         /* 传感器读取 — 两种模式都执行 */
         alarm_read();
 
+        /* 检测报警状态变化, 有变化时发送报警事件 */
+        if (alarm_check_and_send()) {
+            alarm_data_t alm;
+            if (xSemaphoreTake(s_alarm_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+                memcpy(&alm, &s_alarm_data, sizeof(alm));
+                xSemaphoreGive(s_alarm_mutex);
+            } else {
+                memset(&alm, 0, sizeof(alm));
+            }
+            char alarm_json[256];
+            int alen = snprintf(alarm_json, sizeof(alarm_json),
+                "{\"type\":\"alarm\",\"dev\":\"%s\","
+                "\"smoke\":{\"alarm\":%s,\"raw\":%d,\"voltage\":%.2f},"
+                "\"water\":{\"alarm\":%s,\"raw\":%d,\"voltage\":%.2f}}",
+                DEVICE_ID(),
+                alm.smoke_alarm ? "true" : "false", alm.smoke_raw, alm.smoke_voltage,
+                alm.water_alarm ? "true" : "false", alm.water_raw, alm.water_voltage);
+            mqtt_publish_encrypted(alarm_json, alen, 1);
+            ESP_LOGW(TAG_MQTT, "报警事件已发送: smoke=%d water=%d",
+                     alm.smoke_alarm, alm.water_alarm);
+        }
+
         /* HTTP 模式: 断开 MQTT, 休眠等待切回 */
         if (g_proto_mode == PROTO_MODE_HTTP_ONLY) {
             if (!mqtt_idle) {

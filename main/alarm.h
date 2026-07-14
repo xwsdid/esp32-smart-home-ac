@@ -1,6 +1,6 @@
 /**
  * @file  alarm.h
- * @brief 烟雾传感器 + 水浸传感器 — ADC 读取 + 状态
+ * @brief 烟雾传感器 + 水浸传感器 — ADC 读取 + 阈值报警 + 蜂鸣器
  */
 #ifndef ALARM_H
 #define ALARM_H
@@ -15,6 +15,11 @@
 #define WATER_GPIO              5
 #define SMOKE_ADC_CHANNEL       ADC_CHANNEL_3   /* GPIO4, ADC1_CH3 */
 #define WATER_ADC_CHANNEL       ADC_CHANNEL_4   /* GPIO5, ADC1_CH4 */
+#define BUZZER_GPIO             18              /* 蜂鸣器 */
+
+/* ---- 阈值 (ADC 原始值, 0-4095, 12bit) ---- */
+#define SMOKE_THRESHOLD_RAW     2500    /* 烟雾超过此值触发报警 */
+#define WATER_THRESHOLD_RAW     2000    /* 水浸超过此值触发报警 */
 
 /* ---- 报警数据 ---- */
 typedef struct {
@@ -22,6 +27,8 @@ typedef struct {
     float   smoke_voltage;
     int     water_raw;
     float   water_voltage;
+    bool    smoke_alarm;      /* 当前烟雾是否处于报警状态 */
+    bool    water_alarm;      /* 当前水浸是否处于报警状态 */
 } alarm_data_t;
 
 extern alarm_data_t         s_alarm_data;
@@ -29,6 +36,7 @@ extern SemaphoreHandle_t    s_alarm_mutex;
 
 /* ---- API ---- */
 void alarm_init(void);
-void alarm_read(void);    /* 读传感器, 更新 s_alarm_data */
+void alarm_read(void);        /* 读传感器 + 阈值判断 + 蜂鸣器控制 */
+bool alarm_check_and_send(void); /* 检测状态变化, 有变化时返回 true (由MQTT/HTTP task调用上报) */
 
 #endif
