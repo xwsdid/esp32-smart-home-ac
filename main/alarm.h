@@ -20,6 +20,7 @@
 /* ---- 阈值 (ADC 原始值, 0-4095, 12bit) ---- */
 #define SMOKE_THRESHOLD_RAW     2000    /* 烟雾: raw>2000 触发 (活性高) */
 #define WATER_THRESHOLD_RAW     2000    /* 水浸: 0<raw<2000 触发 (活性低) */
+#define ALARM_HYSTERESIS        150     /* 回差: 防止阈值附近振荡 */
 
 /* ---- 报警数据 ---- */
 typedef struct {

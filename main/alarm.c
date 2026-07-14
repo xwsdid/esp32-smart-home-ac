@@ -64,7 +64,11 @@ void alarm_read(void)
     if (xSemaphoreTake(s_alarm_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         s_alarm_data.smoke_raw     = raw;
         s_alarm_data.smoke_voltage = v;
-        s_alarm_data.smoke_alarm   = (raw > SMOKE_THRESHOLD_RAW);
+        /* 烟雾: 活性高触发, 带回差 */
+        if (s_alarm_data.smoke_alarm)
+            s_alarm_data.smoke_alarm = (raw > SMOKE_THRESHOLD_RAW - ALARM_HYSTERESIS);
+        else
+            s_alarm_data.smoke_alarm = (raw > SMOKE_THRESHOLD_RAW);
         xSemaphoreGive(s_alarm_mutex);
     }
 
@@ -74,7 +78,11 @@ void alarm_read(void)
     if (xSemaphoreTake(s_alarm_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         s_alarm_data.water_raw     = raw;
         s_alarm_data.water_voltage = v;
-        s_alarm_data.water_alarm   = (raw > 0 && raw < WATER_THRESHOLD_RAW);  /* 低电平触发 */
+        /* 水浸: 低电平触发, 带回差 */
+        if (s_alarm_data.water_alarm)
+            s_alarm_data.water_alarm = (raw > 0 && raw < WATER_THRESHOLD_RAW + ALARM_HYSTERESIS);
+        else
+            s_alarm_data.water_alarm = (raw > 0 && raw < WATER_THRESHOLD_RAW);
         xSemaphoreGive(s_alarm_mutex);
     }
 
@@ -100,26 +108,26 @@ bool alarm_check_and_send(void)
         bool smoke = s_alarm_data.smoke_alarm;
         bool water = s_alarm_data.water_alarm;
 
-        /* 烟雾: 上升沿触发 */
+        /* 烟雾: 上升沿触发 (raw > THRES) */
         if (smoke && !s_last_smoke_alarm) {
-            ESP_LOGW(TAG, "!!! 烟雾报警触发 !!!");
-            gpio_set_level(BUZZER_GPIO, 1);  /* 立即响 */
+            ESP_LOGW(TAG, "!!! 烟雾报警触发 !!! (raw=%d)", s_alarm_data.smoke_raw);
+            gpio_set_level(BUZZER_GPIO, 1);
             changed = true;
         }
-        /* 烟雾: 下降沿 (仅日志, 蜂鸣器等大禹解除) */
+        /* 烟雾: 下降沿 + 回差 (仅日志) */
         if (!smoke && s_last_smoke_alarm) {
-            ESP_LOGI(TAG, "烟雾传感器恢复, 等待大禹解除指令");
+            ESP_LOGI(TAG, "烟雾恢复, 等待大禹解除 (raw=%d)", s_alarm_data.smoke_raw);
         }
 
-        /* 水浸: 上升沿触发 */
+        /* 水浸: 上升沿触发 (raw < THRES) */
         if (water && !s_last_water_alarm) {
-            ESP_LOGW(TAG, "!!! 水浸报警触发 !!!");
-            gpio_set_level(BUZZER_GPIO, 1);  /* 立即响 */
+            ESP_LOGW(TAG, "!!! 水浸报警触发 !!! (raw=%d)", s_alarm_data.water_raw);
+            gpio_set_level(BUZZER_GPIO, 1);
             changed = true;
         }
-        /* 水浸: 下降沿 (仅日志, 蜂鸣器等大禹解除) */
+        /* 水浸: 下降沿 + 回差 (仅日志) */
         if (!water && s_last_water_alarm) {
-            ESP_LOGI(TAG, "水浸传感器恢复, 等待大禹解除指令");
+            ESP_LOGI(TAG, "水浸恢复, 等待大禹解除 (raw=%d)", s_alarm_data.water_raw);
         }
 
         s_last_smoke_alarm = smoke;
