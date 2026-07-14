@@ -145,12 +145,13 @@ int alarm_clear(void)
 {
     gpio_set_level(BUZZER_GPIO, 0);
     if (xSemaphoreTake(s_alarm_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-        s_last_smoke_alarm = false;
-        s_last_water_alarm = false;
         s_alarm_data.smoke_alarm = false;
         s_alarm_data.water_alarm = false;
+        /* 保持 last=true 防止立即重触发, 等传感器真正恢复后才允许下一次触发 */
+        s_last_smoke_alarm = true;
+        s_last_water_alarm = true;
         xSemaphoreGive(s_alarm_mutex);
     }
-    ESP_LOGI(TAG, "报警已解除, 蜂鸣器关闭");
+    ESP_LOGI(TAG, "报警已解除, 蜂鸣器关闭 (等待传感器恢复后才允许再次触发)");
     return 0;
 }
