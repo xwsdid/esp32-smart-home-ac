@@ -304,7 +304,7 @@ void http_task(void *pvParameters)
         /* 报警事件 */
         if (alarm_check_and_send()) {
             char alarm_json[300];
-            int alen = snprintf(alarm_json, sizeof(alarm_json),
+            snprintf(alarm_json, sizeof(alarm_json),
                 "{\"type\":\"alarm\",\"dev\":\"%s\","
                 "\"smoke\":{\"alarm\":%s,\"raw\":%d,\"voltage\":%.2f},"
                 "\"water\":{\"alarm\":%s,\"raw\":%d,\"voltage\":%.2f},"

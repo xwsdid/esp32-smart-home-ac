@@ -123,7 +123,7 @@ typedef enum {
     AC_KEY_HEAT     = 6,    /* 制热模式 */
 } ac_key_index_t;
 
-static const char *ac_key_names[] = {
+static const char *ac_key_names[] __attribute__((unused)) = {
     "---", "开机", "关机", "温度+", "温度-", "制冷", "制热"
 };
 
@@ -157,13 +157,13 @@ extern SemaphoreHandle_t s_sys_mutex;
 #define TASK_LOOP_INTERVAL_MS     1000   /* 主循环间隔 (ms) */
 
 /* ======================== LOG TAG ======================== */
-static const char *TAG_IR      = "IR";
-static const char *TAG_WIFI    = "WIFI";
-static const char *TAG_MQTT    = "MQTT";
+__attribute__((unused)) static const char *TAG_IR      = "IR";
+__attribute__((unused)) static const char *TAG_WIFI    = "WIFI";
+__attribute__((unused)) static const char *TAG_MQTT    = "MQTT";
 #if PROTO_ENABLE_HTTP
-static const char *TAG_HTTP    = "HTTP";
+__attribute__((unused)) static const char *TAG_HTTP    = "HTTP";
 #endif
-static const char *TAG_KEY     = "KEY";
+__attribute__((unused)) static const char *TAG_KEY     = "KEY";
 
 void dbg_uart_printf(const char *fmt, ...);
 

@@ -13,6 +13,7 @@ static inline void topic_status(char *b, int sz) { snprintf(b, sz, "device/%s/st
 static inline void topic_cmd(char *b, int sz) { snprintf(b, sz, "dayu/cmd/%s", s_device_id); }
 
 /* ======================== device_hello 发送 ======================== */
+static void mqtt_publish_encrypted(const char *json, int json_len, const char *topic, int qos);
 static void send_device_hello(void)
 {
     char hello[256];
