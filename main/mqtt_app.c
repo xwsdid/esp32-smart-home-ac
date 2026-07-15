@@ -648,8 +648,9 @@ void mqtt_task(void *pvParameters)
         }
 
 #if KEY_EXCHANGE_ENABLE
-        /* 定时密钥轮换 (30分钟) */
-        if (xTaskGetTickCount() - last_rotate_tick >=
+        /* 定时密钥轮换 (30分钟, learn-all期间跳过防中断) */
+        if (g_learn_pending < 0 &&
+            xTaskGetTickCount() - last_rotate_tick >=
             pdMS_TO_TICKS(KEY_ROTATE_INTERVAL_SEC * 1000)) {
             ESP_LOGI(TAG_KEY, "密钥轮换: 开始重新协商...");
             uint8_t new_pubkey[KEY_PUBKEY_MAX_LEN];
