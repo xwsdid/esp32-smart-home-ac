@@ -240,7 +240,7 @@ static void process_cmd(const char *plain)
 
         if (akp) {
             char action[16] = {0};
-            strncpy(action, akp + 9, sizeof(action) - 1);
+            strncpy(action, akp + 10, sizeof(action) - 1);
             char *eq = strchr(action, '"');
             if (eq) *eq = '\0';
 

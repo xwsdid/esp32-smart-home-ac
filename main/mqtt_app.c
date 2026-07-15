@@ -424,7 +424,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
 
                     if (akp) {
                         char action[16] = {0};
-                        strncpy(action, akp + 9, sizeof(action) - 1);
+                        strncpy(action, akp + 10, sizeof(action) - 1);
                         char *eq = strchr(action, '"');
                         if (eq) *eq = '\0';
 
