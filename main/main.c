@@ -199,7 +199,7 @@ void app_main(void)
         }
         /* 检查哪些按键已学习 */
         int learned = 0, total = 0;
-        for (int i = 0; i <= 6; i++) {
+        for (int i = 1; i <= 6; i++) {
             total++;
             uint8_t code[32]; uint16_t clen = 0;
             if (ir_read_code((uint8_t)i, code, sizeof(code), &clen) == 0 && clen > 0)

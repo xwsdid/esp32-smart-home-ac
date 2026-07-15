@@ -105,18 +105,19 @@ static const char s_mqtt_ca_cert[] =
 #define DBG_UART_BAUD_RATE  115200
 
 /* ======================== 空调按键索引 (与红外模块学习槽位对应) ======================== */
+/* 学习顺序: 1=开机 2=关机 3=温度+ 4=温度- 5=制冷 6=制热 (0保留) */
 typedef enum {
-    AC_KEY_OFF      = 0,    /* 关机 (独立关) */
-    AC_KEY_TEMP_UP  = 1,    /* 温度+ */
-    AC_KEY_TEMP_DN  = 2,    /* 温度- */
-    AC_KEY_COOL     = 3,    /* 制冷模式 */
-    AC_KEY_HEAT     = 4,    /* 制热模式 */
-    AC_KEY_NONE     = 5,    /* 保留 (未学习) */
-    AC_KEY_ON       = 6,    /* 开机 (独立开) */
+    AC_KEY_NONE     = 0,    /* 保留 */
+    AC_KEY_ON       = 1,    /* 开机 */
+    AC_KEY_OFF      = 2,    /* 关机 */
+    AC_KEY_TEMP_UP  = 3,    /* 温度+ */
+    AC_KEY_TEMP_DN  = 4,    /* 温度- */
+    AC_KEY_COOL     = 5,    /* 制冷模式 */
+    AC_KEY_HEAT     = 6,    /* 制热模式 */
 } ac_key_index_t;
 
 static const char *ac_key_names[] = {
-    "关机", "温度+", "温度-", "制冷", "制热", "---", "开机"
+    "---", "开机", "关机", "温度+", "温度-", "制冷", "制热"
 };
 
 /* ======================== 空调状态跟踪 ======================== */

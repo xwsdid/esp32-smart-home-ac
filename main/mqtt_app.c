@@ -8,7 +8,7 @@
 extern void ac_apply_state(const ac_state_t *target);
 
 /* ======================== IR 学习状态 (MQTT task 中非阻塞执行) ======================== */
-static int g_learn_pending = -1;   /* -1=无, 0~6=待学习索引 */
+static int g_learn_pending = -1;   /* -1=无, 1~6=待学习索引 */
 static bool g_learn_all = false;   /* true=learn-all 批量模式, 自动续学下一个 */
 static int g_learn_seq = 0;        /* 待回复的 seq */
 
@@ -429,7 +429,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                         if (eq) *eq = '\0';
 
                         /* ---- learn: 标记待学习 (mqtt_task 主循环中非阻塞执行) ---- */
-                        if (strcmp(action, "learn") == 0 && idx >= 0 && idx <= 6) {
+                        if (strcmp(action, "learn") == 0 && idx >= 1 && idx <= 6) {
                             if (g_learn_pending >= 0) {
                                 char ack[128];
                                 int alen = snprintf(ack, sizeof(ack),
@@ -459,13 +459,13 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                                     "\"ok\":false,\"msg\":\"busy\",\"seq\":%d}", seq);
                                 mqtt_publish_encrypted(ack, alen, 1);
                             } else {
-                                g_learn_pending = 0;
+                                g_learn_pending = 1;
                                 g_learn_all = true;
                                 g_learn_seq = seq;
                                 char ack[128];
                                 int alen = snprintf(ack, sizeof(ack),
                                     "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"learn-all\","
-                                    "\"ok\":true,\"msg\":\"learning 0~6, ~7min\",\"seq\":%d}", seq);
+                                    "\"ok\":true,\"msg\":\"learning 1~6, ~6min\",\"seq\":%d}", seq);
                                 mqtt_publish_encrypted(ack, alen, 1);
                                 ESP_LOGI(TAG_MQTT, "IR learn-all 已入队");
                             }
@@ -489,7 +489,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                             }
                         }
                         /* ---- send: 发送已学编码 ---- */
-                        else if (strcmp(action, "send") == 0 && idx >= 0 && idx <= 6) {
+                        else if (strcmp(action, "send") == 0 && idx >= 1 && idx <= 6) {
                             int ret = ir_send_stored_code((uint8_t)idx);
                             char ack[128];
                             int alen = snprintf(ack, sizeof(ack),
@@ -501,7 +501,7 @@ void mqtt_event_handler(void *arg, esp_event_base_t base,
                                      ret == 0 ? "OK" : "FAIL");
                         }
                         /* ---- read: 读取已学编码 (返回hex摘要) ---- */
-                        else if (strcmp(action, "read") == 0 && idx >= 0 && idx <= 6) {
+                        else if (strcmp(action, "read") == 0 && idx >= 1 && idx <= 6) {
                             uint8_t code[512];
                             uint16_t clen = 0;
                             if (ir_read_code((uint8_t)idx, code, sizeof(code), &clen) == 0 && clen > 0) {
@@ -667,7 +667,7 @@ void mqtt_task(void *pvParameters)
 #endif
 
         /* ---- IR 学习状态机 (非阻塞, learn / learn-all) ---- */
-        if (g_learn_pending >= 0 && g_learn_pending <= 6) {
+        if (g_learn_pending >= 1 && g_learn_pending <= 6) {
             int idx = g_learn_pending;
             ESP_LOGI(TAG_MQTT, "开始 IR learn idx=%d (%s)...", idx, ac_key_names[idx]);
 

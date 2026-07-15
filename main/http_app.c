@@ -245,7 +245,7 @@ static void process_cmd(const char *plain)
             if (eq) *eq = '\0';
 
             /* learn — HTTP 任务中阻塞执行 (不影响 MQTT) */
-            if (strcmp(action, "learn") == 0 && idx >= 0 && idx <= 6) {
+            if (strcmp(action, "learn") == 0 && idx >= 1 && idx <= 6) {
                 ESP_LOGI(TAG_HTTP, "IR learn idx=%d (%s)...", idx, ac_key_names[idx]);
                 if (ir_enter_learn((uint8_t)idx) != 0) {
                     char ack[128]; snprintf(ack, sizeof(ack),
@@ -271,7 +271,7 @@ static void process_cmd(const char *plain)
                 }
             }
             /* send */
-            else if (strcmp(action, "send") == 0 && idx >= 0 && idx <= 6) {
+            else if (strcmp(action, "send") == 0 && idx >= 1 && idx <= 6) {
                 int ret = ir_send_stored_code((uint8_t)idx);
                 char ack[128]; snprintf(ack, sizeof(ack),
                     "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"send\","
@@ -280,7 +280,7 @@ static void process_cmd(const char *plain)
                 send_http_ack_raw(ack);
             }
             /* read */
-            else if (strcmp(action, "read") == 0 && idx >= 0 && idx <= 6) {
+            else if (strcmp(action, "read") == 0 && idx >= 1 && idx <= 6) {
                 uint8_t code[512]; uint16_t clen = 0;
                 if (ir_read_code((uint8_t)idx, code, sizeof(code), &clen) == 0 && clen > 0) {
                     char hex[128], *hp = hex;
