@@ -707,8 +707,10 @@ void mqtt_task(void *pvParameters)
                     mqtt_publish_encrypted(ack, alen, 1);
                 }
 
-                /* learn-all 模式: 自动续学下一个索引 */
+                /* learn-all 模式: 等3秒再续学下一个 */
                 if (g_learn_all && g_learn_pending >= 0 && g_learn_pending < 6) {
+                    ESP_LOGI(TAG_MQTT, "3秒后开始下一个按键...");
+                    vTaskDelay(pdMS_TO_TICKS(3000));
                     g_learn_pending++;
                 } else {
                     if (g_learn_all && g_learn_pending >= 6) {
