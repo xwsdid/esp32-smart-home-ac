@@ -27,6 +27,14 @@
 #include "ir_learning.h"
 #include "alarm.h"
 #include "esp_random.h"
+#include "esp_mac.h"
+
+/* ======================== 设备唯一标识 ======================== */
+extern char s_device_id[32];                    /* 基于Base MAC: esp32-XXXXXXXXXXXX */
+#define DEVICE_ID_MAC()     s_device_id          /* 唯一设备ID */
+
+/* ======================== 能力声明 ======================== */
+#define DEVICE_CAPS          "[\"ac\",\"ir_learning\",\"alarm\"]"
 
 /* ======================== WiFi 配置 ======================== */
 /* SSID/Password 运行时来自 g_pairing_config (NVS 或 配网或 默认值) */
@@ -44,11 +52,10 @@ extern int s_broker_port;
 #define MQTT_USE_TLS()      pairing_broker_is_tls()
 #define MQTT_BROKER_PORT_TLS 8884
 
-#define MQTT_TOPIC_PUB      "esp32/ac"            /* AC 状态上报 topic */
-#define MQTT_TOPIC_SUB      "dayu/cmd"            /* 订阅指令 topic */
+/* Topic 运行时构建: device/{s_device_id}/xxx   dayu/cmd/{s_device_id} */
 
 /* ======================== 多协议支持 ======================== */
-#define DEVICE_ID()         (g_pairing_config.device_id)
+#define DEVICE_ID()         DEVICE_ID_MAC()
 #define PROTO_ENABLE_MQTT   1
 #define PROTO_ENABLE_HTTP   1
 #define PROTO_ENABLE_COAP   0

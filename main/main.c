@@ -18,6 +18,17 @@ esp_mqtt_client_handle_t s_mqtt_client = NULL;
 char s_broker_ip[32] = "192.168.3.5";
 int s_broker_port = 1883;
 int g_proto_mode = PROTO_MODE_MQTT_ONLY;
+char s_device_id[32] = {0};
+
+/* ======================== 设备ID (Base MAC) ======================== */
+static void device_id_init(void)
+{
+    uint8_t mac[6];
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    snprintf(s_device_id, sizeof(s_device_id), "esp32-%02X%02X%02X%02X%02X%02X",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    ESP_LOGI("SYS", "DEVICE_ID: %s", s_device_id);
+}
 /* ======================== 调试串口输出 ======================== */
 
 static void dbg_uart_init(void)
@@ -171,7 +182,10 @@ static void sntp_sync(void)
 
 void app_main(void)
 {
-    /* 0. 串口配网 (上电最早: NVS加载 + 配网窗口监听大禹) */
+    /* 0. 设备唯一ID (基于Base MAC, 最早) */
+    device_id_init();
+
+    /* 0b. 串口配网 (NVS加载 + 配网窗口监听大禹) */
     pairing_init();
 
     /* 0b. 串口 debug */
