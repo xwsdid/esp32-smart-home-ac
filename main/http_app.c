@@ -254,6 +254,38 @@ static void process_cmd(const char *plain)
                     send_http_ack_raw(ack);
                 }
             }
+            else if (strcmp(action, "learn-all") == 0) {
+                char ack[200];
+                snprintf(ack, sizeof(ack),
+                    "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"learn-all\","
+                    "\"ok\":true,\"msg\":\"learning 1~6, ~6min\","
+                    "\"seq\":%d,\"deviceId\":\"%s\"}", seq, s_device_id);
+                send_http_ack_raw(ack);
+                ESP_LOGI(TAG_HTTP, "IR learn-all start");
+                for (int i = 1; i <= 6; i++) {
+                    ESP_LOGI(TAG_HTTP, "learn idx=%d (%s)...", i, ac_key_names[i]);
+                    if (ir_enter_learn((uint8_t)i) != 0) { continue; }
+                    ir_report_t report;
+                    int ret = ir_wait_learn_report(&report, 65000);
+                    if (ret == 0 && report.flag == IR_REPORT_LEARN_OK && report.status == 0) {
+                        snprintf(ack, sizeof(ack),
+                            "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"learn\","
+                            "\"ok\":true,\"index\":%d,\"keyName\":\"%s\","
+                            "\"msg\":\"learned\",\"seq\":%d,\"deviceId\":\"%s\"}",
+                            i, ac_key_names[i], seq, s_device_id);
+                    } else {
+                        ir_exit_learn();
+                        snprintf(ack, sizeof(ack),
+                            "{\"type\":\"ack\",\"cmd\":\"ir\",\"action\":\"learn\","
+                            "\"ok\":false,\"index\":%d,\"keyName\":\"%s\","
+                            "\"msg\":\"timeout\",\"seq\":%d,\"deviceId\":\"%s\"}",
+                            i, ac_key_names[i], seq, s_device_id);
+                    }
+                    send_http_ack_raw(ack);
+                    if (i < 6) vTaskDelay(pdMS_TO_TICKS(3000));
+                }
+                ESP_LOGI(TAG_HTTP, "IR learn-all done");
+            }
             else if (strcmp(action, "exit") == 0 || strcmp(action, "format") == 0 || strcmp(action, "reset") == 0) {
                 int ret = 0;
                 if (strcmp(action, "exit") == 0) ret = ir_exit_learn();
