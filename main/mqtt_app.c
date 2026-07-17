@@ -35,6 +35,10 @@ static int g_learn_pending = -1;
 static bool g_learn_all = false;
 static int g_learn_seq = 0;
 
+/* ======================== 窗帘步进电机 (MQTT task 中执行) ======================== */
+static int g_curtain_pending = -1;  /* -1=none, 0=open, 1=close, 2=stop */
+static int g_curtain_seq = 0;
+
 /* ======================== 加密 ACK 快捷发布 ======================== */
 static void mqtt_publish_encrypted(const char *json, int json_len, const char *topic, int qos)
 {
@@ -354,6 +358,28 @@ process_command:
                     ESP_LOGI(TAG_MQTT, "报警解除 ACK 已发送");
                 }
 
+                /* ---- 窗帘控制 ---- */
+                else if (strstr((char *)rx_plain, "\"cmd\":\"curtain\"")) {
+                    int seq = 0;
+                    char *sq = strstr((char *)rx_plain, "\"seq\":");
+                    if (sq) seq = atoi(sq + 6);
+
+                    if (strstr((char *)rx_plain, "\"action\":\"open\"")) {
+                        g_curtain_pending = 0; g_curtain_seq = seq;
+                    } else if (strstr((char *)rx_plain, "\"action\":\"close\"")) {
+                        g_curtain_pending = 1; g_curtain_seq = seq;
+                    } else if (strstr((char *)rx_plain, "\"action\":\"stop\"")) {
+                        g_curtain_pending = 2; g_curtain_seq = seq;
+                    } else {
+                        char ack[200]; int alen = snprintf(ack, sizeof(ack),
+                            "{\"type\":\"ack\",\"cmd\":\"curtain\",\"ok\":false,"
+                            "\"msg\":\"unknown action\",\"seq\":%d,"
+                            "\"deviceId\":\"%s\"}", seq, s_device_id);
+                        char t[64]; topic_ac(t, sizeof(t));
+                        mqtt_publish_encrypted(ack, alen, t, 1);
+                    }
+                }
+
                 /* ---- IR 指令 ---- */
                 else if (strstr((char *)rx_plain, "\"cmd\":\"ir\"")) {
                     char *akp = strstr((char *)rx_plain, "\"action\":\"");
@@ -614,6 +640,34 @@ void mqtt_task(void *pvParameters)
                 s_device_id);
             char t[64]; topic_ac(t, sizeof(t));
             mqtt_publish_encrypted(alarm_json, alen, t, 1);
+        }
+
+        /* 窗帘步进电机执行 */
+        if (g_curtain_pending >= 0) {
+            int action = g_curtain_pending;
+            int seq = g_curtain_seq;
+            g_curtain_pending = -1;
+
+            if (action == 0) {
+                ESP_LOGI(TAG_MQTT, "窗帘: OPEN");
+                stepper_run(STEPPER_DIR_OPEN, 2048);
+                stepper_stop();
+            } else if (action == 1) {
+                ESP_LOGI(TAG_MQTT, "窗帘: CLOSE");
+                stepper_run(STEPPER_DIR_CLOSE, 2048);
+                stepper_stop();
+            } else if (action == 2) {
+                ESP_LOGI(TAG_MQTT, "窗帘: STOP");
+                stepper_stop();
+            }
+
+            char ack[200]; int alen = snprintf(ack, sizeof(ack),
+                "{\"type\":\"ack\",\"cmd\":\"curtain\",\"ok\":true,"
+                "\"action\":\"%s\",\"seq\":%d,\"deviceId\":\"%s\"}",
+                action == 0 ? "open" : (action == 1 ? "close" : "stop"),
+                seq, s_device_id);
+            char t[64]; topic_ac(t, sizeof(t));
+            mqtt_publish_encrypted(ack, alen, t, 1);
         }
 
         /* 读 AC + 报警 */

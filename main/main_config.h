@@ -26,6 +26,7 @@
 #include "pairing.h"
 #include "ir_learning.h"
 #include "alarm.h"
+#include "stepper.h"
 #include "esp_random.h"
 #include "esp_mac.h"
 
@@ -34,7 +35,7 @@ extern char s_device_id[32];                    /* 基于Base MAC: esp32-XXXXXXX
 #define DEVICE_ID_MAC()     s_device_id          /* 唯一设备ID */
 
 /* ======================== 能力声明 ======================== */
-#define DEVICE_CAPS          "[\"ac\",\"ir_learning\",\"alarm\"]"
+#define DEVICE_CAPS          "[\"ac\",\"ir_learning\",\"alarm\",\"curtain\"]"
 
 /* ======================== WiFi 配置 ======================== */
 /* SSID/Password 运行时来自 g_pairing_config (NVS 或 配网或 默认值) */

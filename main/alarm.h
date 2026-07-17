@@ -15,7 +15,7 @@
 #define WATER_GPIO              5
 #define SMOKE_ADC_CHANNEL       ADC_CHANNEL_3   /* GPIO4, ADC1_CH3 */
 #define WATER_ADC_CHANNEL       ADC_CHANNEL_4   /* GPIO5, ADC1_CH4 */
-#define BUZZER_GPIO             18              /* 蜂鸣器 */
+#define BUZZER_GPIO             6               /* 无源蜂鸣器 PWM */
 
 /* ---- 阈值 (ADC 原始值, 0-4095, 12bit) ---- */
 #define SMOKE_THRESHOLD_RAW     2000    /* 烟雾: raw>2000 触发 (活性高) */

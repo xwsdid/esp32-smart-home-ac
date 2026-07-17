@@ -7,6 +7,7 @@
 #include "mqtt_app.h"
 #include "http_app.h"
 #include "alarm.h"
+#include "stepper.h"
 #include "esp_sntp.h"
 #include <time.h>
 
@@ -232,6 +233,9 @@ void app_main(void)
 
     /* 3b. 传感器 ADC 初始化 */
     alarm_init();
+
+    /* 3c. 窗帘步进电机初始化 */
+    stepper_init();
 
     /* 4. WiFi */
     ESP_LOGI("SYS", "--- WiFi ---");

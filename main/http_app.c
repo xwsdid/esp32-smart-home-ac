@@ -187,6 +187,20 @@ static void process_cmd(const char *plain)
         send_http_ack_raw(ack);
         ESP_LOGI(TAG_HTTP, "报警解除 ACK 已发送");
     }
+    /* curtain */
+    else if (strstr(plain, "\"cmd\":\"curtain\"")) {
+        int seq=0; char*sq=strstr(plain,"\"seq\":"); if(sq) seq=atoi(sq+6);
+        const char *action = "unknown";
+        if (strstr(plain, "\"action\":\"open\""))  { stepper_run(STEPPER_DIR_OPEN, 2048); stepper_stop(); action = "open"; }
+        else if (strstr(plain, "\"action\":\"close\"")) { stepper_run(STEPPER_DIR_CLOSE, 2048); stepper_stop(); action = "close"; }
+        else if (strstr(plain, "\"action\":\"stop\""))  { stepper_stop(); action = "stop"; }
+        char ack[200];
+        snprintf(ack, sizeof(ack),
+            "{\"type\":\"ack\",\"cmd\":\"curtain\",\"ok\":true,"
+            "\"action\":\"%s\",\"seq\":%d,\"deviceId\":\"%s\"}",
+            action, seq, s_device_id);
+        http_begin_response(200); http_send_chunk(ack); http_end_response();
+    }
     /* IR */
     else if (strstr(plain, "\"cmd\":\"ir\"")) {
         char *akp = strstr(plain, "\"action\":\"");

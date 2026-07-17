@@ -5,6 +5,7 @@
 #include "alarm.h"
 #include "esp_adc/adc_oneshot.h"
 #include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "esp_log.h"
 
 static const char *TAG = "ALARM";
@@ -13,6 +14,24 @@ static adc_oneshot_unit_handle_t s_adc1_handle = NULL;
 /* 上一次状态 (用于边缘检测) */
 static bool s_last_smoke_alarm = false;
 static bool s_last_water_alarm = false;
+
+/* ---- 无源蜂鸣器 PWM ---- */
+#define BUZZER_FREQ_HZ          2000    /* 蜂鸣器频率 2kHz */
+#define BUZZER_DUTY_10BIT_MAX   1023    /* 10bit 分辨率, 2^10 - 1 */
+#define BUZZER_DUTY_ON          512     /* 50% 占空比 */
+#define BUZZER_DUTY_OFF         0
+
+static void buzzer_on(void)
+{
+    ledc_set_duty_and_update(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, BUZZER_DUTY_ON, 0);
+    ESP_LOGI(TAG, "Buzzer ON: duty=%d freq=%dHz", BUZZER_DUTY_ON, BUZZER_FREQ_HZ);
+}
+
+static void buzzer_off(void)
+{
+    ledc_set_duty_and_update(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, BUZZER_DUTY_OFF, 0);
+    ESP_LOGI(TAG, "Buzzer OFF");
+}
 
 alarm_data_t      s_alarm_data = {0};
 SemaphoreHandle_t s_alarm_mutex = NULL;
@@ -36,16 +55,27 @@ void alarm_init(void)
     adc_oneshot_config_channel(s_adc1_handle, SMOKE_ADC_CHANNEL, &chan_cfg);
     adc_oneshot_config_channel(s_adc1_handle, WATER_ADC_CHANNEL, &chan_cfg);
 
-    /* 蜂鸣器 GPIO */
-    gpio_config_t buzzer_cfg = {
-        .pin_bit_mask = (1ULL << BUZZER_GPIO),
-        .mode         = GPIO_MODE_OUTPUT,
-        .pull_up_en   = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type    = GPIO_INTR_DISABLE,
+    /* 无源蜂鸣器 — LEDC PWM */
+    ESP_ERROR_CHECK(ledc_fade_func_install(0));
+
+    ledc_timer_config_t ledc_timer = {
+        .speed_mode       = LEDC_LOW_SPEED_MODE,
+        .duty_resolution  = LEDC_TIMER_10_BIT,
+        .timer_num        = LEDC_TIMER_0,
+        .freq_hz          = BUZZER_FREQ_HZ,
+        .clk_cfg          = LEDC_USE_APB_CLK,
     };
-    gpio_config(&buzzer_cfg);
-    gpio_set_level(BUZZER_GPIO, 0);  /* 默认关 */
+    ESP_ERROR_CHECK(ledc_timer_config(&ledc_timer));
+
+    ledc_channel_config_t ledc_ch = {
+        .gpio_num       = BUZZER_GPIO,
+        .speed_mode     = LEDC_LOW_SPEED_MODE,
+        .channel        = LEDC_CHANNEL_0,
+        .timer_sel      = LEDC_TIMER_0,
+        .duty           = BUZZER_DUTY_OFF,
+        .hpoint         = 0,
+    };
+    ESP_ERROR_CHECK(ledc_channel_config(&ledc_ch));
 
     ESP_LOGI(TAG, "OK smoke=GPIO%d water=GPIO%d buzzer=GPIO%d "
              "smoke_thres=%d water_thres=%d",
@@ -111,7 +141,7 @@ bool alarm_check_and_send(void)
         /* 烟雾: 上升沿 → 响蜂鸣器 */
         if (smoke && !s_last_smoke_alarm) {
             ESP_LOGW(TAG, "!!! 烟雾报警触发 !!! (raw=%d)", s_alarm_data.smoke_raw);
-            gpio_set_level(BUZZER_GPIO, 1);
+            buzzer_on();
         }
         if (!smoke && s_last_smoke_alarm) {
             ESP_LOGI(TAG, "烟雾恢复, 等待大禹解除 (raw=%d)", s_alarm_data.smoke_raw);
@@ -120,7 +150,7 @@ bool alarm_check_and_send(void)
         /* 水浸: 上升沿 → 响蜂鸣器 */
         if (water && !s_last_water_alarm) {
             ESP_LOGW(TAG, "!!! 水浸报警触发 !!! (raw=%d)", s_alarm_data.water_raw);
-            gpio_set_level(BUZZER_GPIO, 1);
+            buzzer_on();
         }
         if (!water && s_last_water_alarm) {
             ESP_LOGI(TAG, "水浸恢复, 等待大禹解除 (raw=%d)", s_alarm_data.water_raw);
@@ -144,7 +174,7 @@ bool alarm_check_and_send(void)
  */
 int alarm_clear(void)
 {
-    gpio_set_level(BUZZER_GPIO, 0);
+    buzzer_off();
     if (xSemaphoreTake(s_alarm_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         s_last_smoke_alarm = false;
         s_last_water_alarm = false;
