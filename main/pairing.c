@@ -545,23 +545,19 @@ void pairing_init(void)
     bool tmp_cfg_valid = false;
 
     while (1) {
-        /* 配网模式前: 每秒发 ESP32_UART_READY + SPAM 0x11 */
-        /* 进入配网模式后: 停止 SPAM, 只发 READY */
-        if (xTaskGetTickCount() - dbg_last_ready >= pdMS_TO_TICKS(1000)) {
+        /* 只在 PM_IDLE 发心跳, 配网模式后停掉避免干扰 0x21 */
+        if (pm == PM_IDLE &&
+            xTaskGetTickCount() - dbg_last_ready >= pdMS_TO_TICKS(1000)) {
             const char *ready = "ESP32_UART_READY\r\n";
             uart_write_bytes(PAIRING_UART_PORT, ready, strlen(ready));
-            if (pm == PM_IDLE) {
-                /* 主动发 CONFIG_MODE_ACK 帧到 UART0 (CP2102) */
-                pairing_send_frame(PAIR_TYPE_CONFIG_MODE_ACK, 1);
-                /* 同时发到 USB Serial/JTAG (Type-C口) */
-                {
-                    const uint8_t ack[] = {
-                        0xAA,0x55, 0x01,0x11, 0x01, 0x00,0x00, 0x4D,0x3C
-                    };
-                    usb_serial_jtag_write_bytes(ack, sizeof(ack), portMAX_DELAY);
-                }
-                ESP_LOGI(TAG_PAIR, "→ SPAM 0x11 (TEST)");
+            pairing_send_frame(PAIR_TYPE_CONFIG_MODE_ACK, 1);
+            {
+                const uint8_t ack[] = {
+                    0xAA,0x55, 0x01,0x11, 0x01, 0x00,0x00, 0x4D,0x3C
+                };
+                usb_serial_jtag_write_bytes(ack, sizeof(ack), portMAX_DELAY);
             }
+            ESP_LOGI(TAG_PAIR, "→ SPAM 0x11 (TEST)");
             dbg_last_ready = xTaskGetTickCount();
         }
 
