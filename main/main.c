@@ -239,18 +239,16 @@ void app_main(void)
     /* 3c. 窗帘步进电机初始化 */
     stepper_init();
 
-    /* ---- 窗帘自测 (上电跑一遍, 调试完删除此段) ---- */
+    /* ---- 窗帘自测 (调试时改为 #if 1) ---- */
 #if 1
     ESP_LOGI("SYS", "=== 窗帘自测开始 ===");
     vTaskDelay(pdMS_TO_TICKS(1000));
-    ESP_LOGI("SYS", "→ 开窗帘 (1024步)");
-    stepper_run(STEPPER_DIR_OPEN, 1024);
-    stepper_stop();
+    ESP_LOGI("SYS", "→ 开窗帘到 100%%");
+    stepper_set_target(100);
     vTaskDelay(pdMS_TO_TICKS(2000));
-    ESP_LOGI("SYS", "→ 关窗帘 (1024步)");
-    stepper_run(STEPPER_DIR_CLOSE, 1024);
-    stepper_stop();
-    ESP_LOGI("SYS", "=== 窗帘自测完成 ===");
+    ESP_LOGI("SYS", "→ 关窗帘到 0%%");
+    stepper_set_target(0);
+    ESP_LOGI("SYS", "=== 窗帘自测完成 (pos=%d%%) ===", stepper_get_position());
 #endif
 
     /* 4. WiFi */

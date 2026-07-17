@@ -1,9 +1,9 @@
 /**
  * @file  stepper.h
- * @brief 4 相步进电机驱动 — 窗帘开合控制
+ * @brief 4 相步进电机驱动 — 窗帘位置控制 (0~100%)
  *
  * 28BYJ-48 减速步进电机, ULN2003 驱动板
- * 8 拍 (half-step) 驱动, 更平滑
+ * 8 拍 (half-step) 驱动
  *
  * 接线: IN1→GPIO7  IN2→GPIO8  IN3→GPIO9  IN4→GPIO10
  */
@@ -18,15 +18,13 @@
 #define STEPPER_IN3_GPIO    9
 #define STEPPER_IN4_GPIO    10
 
-/* ---- 方向 ---- */
-typedef enum {
-    STEPPER_DIR_OPEN  = 0,  /* 开窗帘 */
-    STEPPER_DIR_CLOSE = 1,  /* 关窗帘 */
-} stepper_dir_t;
+/* 全行程总步数 (28BYJ-48 输出轴一圈=4096步, 按实际窗帘行程调整) */
+#define STEPPER_TOTAL_STEPS  4096
 
 /* ---- API ---- */
-void stepper_init(void);
-void stepper_run(stepper_dir_t dir, uint32_t steps);
-void stepper_stop(void);
+void     stepper_init(void);
+void     stepper_set_target(uint8_t val);   /* val: 0=全关, 100=全开 */
+void     stepper_stop(void);
+uint8_t  stepper_get_position(void);        /* 返回当前开合度 0~100 */
 
 #endif

@@ -36,7 +36,7 @@ static bool g_learn_all = false;
 static int g_learn_seq = 0;
 
 /* ======================== 窗帘步进电机 (MQTT task 中执行) ======================== */
-static int g_curtain_pending = -1;  /* -1=none, 0=open, 1=close, 2=stop */
+static int g_curtain_pending = -1;  /* -1=none, >=0=target val 0~100 */
 static int g_curtain_seq = 0;
 
 /* ======================== 加密 ACK 快捷发布 ======================== */
@@ -350,9 +350,10 @@ process_command:
                     alarm_clear();
                     char ack[200];
                     int alen = snprintf(ack, sizeof(ack),
-                        "{\"type\":\"ack\",\"cmd\":\"alarm\",\"ok\":true,"
-                        "\"action\":\"off\",\"msg\":\"alarm cleared\","
-                        "\"seq\":%d,\"deviceId\":\"%s\"}", seq, s_device_id);
+                        "{\"type\":\"ack\",\"cmd\":\"alarm\","
+                        "\"action\":\"off\",\"ok\":true,"
+                        "\"seq\":%d,\"deviceId\":\"%s\","
+                        "\"msg\":\"alarm cleared\"}", seq, s_device_id);
                     char t[64]; topic_ac(t, sizeof(t));
                     mqtt_publish_encrypted(ack, alen, t, 1);
                     ESP_LOGI(TAG_MQTT, "报警解除 ACK 已发送");
@@ -364,16 +365,17 @@ process_command:
                     char *sq = strstr((char *)rx_plain, "\"seq\":");
                     if (sq) seq = atoi(sq + 6);
 
-                    if (strstr((char *)rx_plain, "\"action\":\"open\"")) {
-                        g_curtain_pending = 0; g_curtain_seq = seq;
-                    } else if (strstr((char *)rx_plain, "\"action\":\"close\"")) {
-                        g_curtain_pending = 1; g_curtain_seq = seq;
-                    } else if (strstr((char *)rx_plain, "\"action\":\"stop\"")) {
-                        g_curtain_pending = 2; g_curtain_seq = seq;
+                    char *vp = strstr((char *)rx_plain, "\"val\":");
+                    if (vp) {
+                        int val = atoi(vp + 6);
+                        if (val < 0) val = 0;
+                        if (val > 100) val = 100;
+                        g_curtain_pending = val;
+                        g_curtain_seq = seq;
                     } else {
                         char ack[200]; int alen = snprintf(ack, sizeof(ack),
                             "{\"type\":\"ack\",\"cmd\":\"curtain\",\"ok\":false,"
-                            "\"msg\":\"unknown action\",\"seq\":%d,"
+                            "\"msg\":\"missing val\",\"seq\":%d,"
                             "\"deviceId\":\"%s\"}", seq, s_device_id);
                         char t[64]; topic_ac(t, sizeof(t));
                         mqtt_publish_encrypted(ack, alen, t, 1);
@@ -644,28 +646,17 @@ void mqtt_task(void *pvParameters)
 
         /* 窗帘步进电机执行 */
         if (g_curtain_pending >= 0) {
-            int action = g_curtain_pending;
+            int target = g_curtain_pending;
             int seq = g_curtain_seq;
             g_curtain_pending = -1;
 
-            if (action == 0) {
-                ESP_LOGI(TAG_MQTT, "窗帘: OPEN");
-                stepper_run(STEPPER_DIR_OPEN, 2048);
-                stepper_stop();
-            } else if (action == 1) {
-                ESP_LOGI(TAG_MQTT, "窗帘: CLOSE");
-                stepper_run(STEPPER_DIR_CLOSE, 2048);
-                stepper_stop();
-            } else if (action == 2) {
-                ESP_LOGI(TAG_MQTT, "窗帘: STOP");
-                stepper_stop();
-            }
+            stepper_set_target((uint8_t)target);
+            uint8_t actual = stepper_get_position();
 
             char ack[200]; int alen = snprintf(ack, sizeof(ack),
                 "{\"type\":\"ack\",\"cmd\":\"curtain\",\"ok\":true,"
-                "\"action\":\"%s\",\"seq\":%d,\"deviceId\":\"%s\"}",
-                action == 0 ? "open" : (action == 1 ? "close" : "stop"),
-                seq, s_device_id);
+                "\"val\":%d,\"seq\":%d,\"deviceId\":\"%s\"}",
+                actual, seq, s_device_id);
             char t[64]; topic_ac(t, sizeof(t));
             mqtt_publish_encrypted(ack, alen, t, 1);
         }
