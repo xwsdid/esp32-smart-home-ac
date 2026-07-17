@@ -7,6 +7,7 @@
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 static const char *TAG = "ALARM";
 static adc_oneshot_unit_handle_t s_adc1_handle = NULL;
@@ -14,6 +15,38 @@ static adc_oneshot_unit_handle_t s_adc1_handle = NULL;
 /* 上一次状态 (用于边缘检测) */
 static bool s_last_smoke_alarm = false;
 static bool s_last_water_alarm = false;
+
+/* ---- 报警红灯: 0.5s 闪烁 ---- */
+static esp_timer_handle_t s_led_timer = NULL;
+
+static void led_timer_cb(void *arg)
+{
+    static bool led_on = false;
+    led_on = !led_on;
+    gpio_set_level(ALARM_LED_GPIO, led_on ? 1 : 0);
+}
+
+static void alarm_led_start(void)
+{
+    if (s_led_timer) return;  /* 已在闪烁 */
+    esp_timer_create_args_t args = {
+        .callback = led_timer_cb,
+        .name = "alarm_led",
+    };
+    esp_timer_create(&args, &s_led_timer);
+    esp_timer_start_periodic(s_led_timer, 500000);  /* 500ms */
+    ESP_LOGI(TAG, "Alarm LED blink start (GPIO%d, 500ms)", ALARM_LED_GPIO);
+}
+
+static void alarm_led_stop(void)
+{
+    if (!s_led_timer) return;
+    esp_timer_stop(s_led_timer);
+    esp_timer_delete(s_led_timer);
+    s_led_timer = NULL;
+    gpio_set_level(ALARM_LED_GPIO, 0);
+    ESP_LOGI(TAG, "Alarm LED off");
+}
 
 /* ---- 无源蜂鸣器 PWM ---- */
 #define BUZZER_FREQ_HZ          2000    /* 蜂鸣器频率 2kHz */
@@ -77,9 +110,20 @@ void alarm_init(void)
     };
     ESP_ERROR_CHECK(ledc_channel_config(&ledc_ch));
 
-    ESP_LOGI(TAG, "OK smoke=GPIO%d water=GPIO%d buzzer=GPIO%d "
+    /* 报警红灯 GPIO */
+    gpio_config_t led_cfg = {
+        .pin_bit_mask = (1ULL << ALARM_LED_GPIO),
+        .mode         = GPIO_MODE_OUTPUT,
+        .pull_up_en   = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&led_cfg);
+    gpio_set_level(ALARM_LED_GPIO, 0);  /* 默认灭 */
+
+    ESP_LOGI(TAG, "OK smoke=GPIO%d water=GPIO%d buzzer=GPIO%d led=GPIO%d "
              "smoke_thres=%d water_thres=%d",
-             SMOKE_GPIO, WATER_GPIO, BUZZER_GPIO,
+             SMOKE_GPIO, WATER_GPIO, BUZZER_GPIO, ALARM_LED_GPIO,
              SMOKE_THRESHOLD_RAW, WATER_THRESHOLD_RAW);
 }
 
@@ -138,19 +182,21 @@ bool alarm_check_and_send(void)
         bool smoke = s_alarm_data.smoke_alarm;
         bool water = s_alarm_data.water_alarm;
 
-        /* 烟雾: 上升沿 → 响蜂鸣器 */
+        /* 烟雾: 上升沿 → 响蜂鸣器 + 红灯闪烁 */
         if (smoke && !s_last_smoke_alarm) {
             ESP_LOGW(TAG, "!!! 烟雾报警触发 !!! (raw=%d)", s_alarm_data.smoke_raw);
             buzzer_on();
+            alarm_led_start();
         }
         if (!smoke && s_last_smoke_alarm) {
             ESP_LOGI(TAG, "烟雾恢复, 等待大禹解除 (raw=%d)", s_alarm_data.smoke_raw);
         }
 
-        /* 水浸: 上升沿 → 响蜂鸣器 */
+        /* 水浸: 上升沿 → 响蜂鸣器 + 红灯闪烁 */
         if (water && !s_last_water_alarm) {
             ESP_LOGW(TAG, "!!! 水浸报警触发 !!! (raw=%d)", s_alarm_data.water_raw);
             buzzer_on();
+            alarm_led_start();
         }
         if (!water && s_last_water_alarm) {
             ESP_LOGI(TAG, "水浸恢复, 等待大禹解除 (raw=%d)", s_alarm_data.water_raw);
@@ -175,6 +221,7 @@ bool alarm_check_and_send(void)
 int alarm_clear(void)
 {
     buzzer_off();
+    alarm_led_stop();
     if (xSemaphoreTake(s_alarm_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         s_last_smoke_alarm = false;
         s_last_water_alarm = false;
@@ -182,6 +229,6 @@ int alarm_clear(void)
         s_alarm_data.water_alarm = false;
         xSemaphoreGive(s_alarm_mutex);
     }
-    ESP_LOGI(TAG, "报警已解除, 蜂鸣器关闭");
+    ESP_LOGI(TAG, "报警已解除, 蜂鸣器+红灯关闭");
     return 0;
 }

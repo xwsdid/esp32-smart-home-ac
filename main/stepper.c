@@ -15,16 +15,16 @@ static const char *TAG = "STEPPER";
     ((1ULL << STEPPER_IN1_GPIO) | (1ULL << STEPPER_IN2_GPIO) | \
      (1ULL << STEPPER_IN3_GPIO) | (1ULL << STEPPER_IN4_GPIO))
 
-/* 8 拍序列 (IN4 IN3 IN2 IN1) — LSB=IN1 */
+/* 8 拍序列 — LSB=IN1, bit0→IN1 bit1→IN2 bit2→IN3 bit3→IN4 */
 static const uint8_t s_step_seq[8] = {
-    0b1001,  /* step 0: IN1=1 IN2=0 IN3=0 IN4=1 */
-    0b1000,  /* step 1: IN1=1 IN2=0 IN3=0 IN4=0 */
-    0b1100,  /* step 2: IN1=1 IN2=1 IN3=0 IN4=0 */
-    0b0100,  /* step 3: IN1=0 IN2=1 IN3=0 IN4=0 */
-    0b0110,  /* step 4: IN1=0 IN2=1 IN3=1 IN4=0 */
-    0b0010,  /* step 5: IN1=0 IN2=0 IN3=1 IN4=0 */
-    0b0011,  /* step 6: IN1=0 IN2=0 IN3=1 IN4=1 */
-    0b0001,  /* step 7: IN1=0 IN2=0 IN3=0 IN4=1 */
+    0b1001,  /* step 0: IN4=1 IN3=0 IN2=0 IN1=1 */
+    0b0001,  /* step 1: IN4=0 IN3=0 IN2=0 IN1=1 */
+    0b0011,  /* step 2: IN4=0 IN3=0 IN2=1 IN1=1 */
+    0b0010,  /* step 3: IN4=0 IN3=0 IN2=1 IN1=0 */
+    0b0110,  /* step 4: IN4=0 IN3=1 IN2=1 IN1=0 */
+    0b0100,  /* step 5: IN4=0 IN3=1 IN2=0 IN1=0 */
+    0b1100,  /* step 6: IN4=1 IN3=1 IN2=0 IN1=0 */
+    0b1000,  /* step 7: IN4=1 IN3=0 IN2=0 IN1=0 */
 };
 
 /* GPIO 引脚数组 (按 IN1~IN4 顺序) */
@@ -75,7 +75,7 @@ void stepper_run(stepper_dir_t dir, uint32_t steps)
 
     for (uint32_t i = 0; i < steps; i++) {
         stepper_write_phases(s_step_seq[(uint8_t)idx]);
-        vTaskDelay(pdMS_TO_TICKS(2));  /* 2ms/step, 可调整转速 */
+        vTaskDelay(pdMS_TO_TICKS(3));  /* 3ms/step */
         idx = (idx + delta) & 0x07;    /* 模 8 循环 */
     }
 }

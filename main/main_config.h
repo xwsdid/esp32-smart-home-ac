@@ -53,7 +53,12 @@ extern int s_broker_port;
 #define MQTT_USE_TLS()      pairing_broker_is_tls()
 #define MQTT_BROKER_PORT_TLS 8884
 
-/* Topic 运行时构建: device/{s_device_id}/xxx   dayu/cmd/{s_device_id} */
+/* Topic 运行时构建: 使用 snprintf(buf, size, fmt, s_device_id) */
+#define MQTT_TOPIC_SUB_FMT       "dayu/cmd/%s"
+#define MQTT_TOPIC_SENSOR_FMT    "device/%s/sensor"
+#define MQTT_TOPIC_STATUS_FMT    "device/%s/status"
+#define MQTT_TOPIC_AC_FMT        "device/%s/ac"
+#define KEY_MQTT_TOPIC_PREFIX    "key/ecdh/pub"
 
 /* ======================== 多协议支持 ======================== */
 #define DEVICE_ID()         DEVICE_ID_MAC()

@@ -199,7 +199,7 @@ static void process_cmd(const char *plain)
             "{\"type\":\"ack\",\"cmd\":\"curtain\",\"ok\":true,"
             "\"action\":\"%s\",\"seq\":%d,\"deviceId\":\"%s\"}",
             action, seq, s_device_id);
-        http_begin_response(200); http_send_chunk(ack); http_end_response();
+        send_http_ack_raw(ack);
     }
     /* IR */
     else if (strstr(plain, "\"cmd\":\"ir\"")) {
@@ -449,7 +449,12 @@ void http_task(void *pvParameters)
                         int b64len = strlen(b64s);
                         uint8_t *dec = malloc(b64len);
                         int dlen = base64_decode(b64s, b64len, dec, b64len);
-                        if (dlen >= 29) {
+                        /* ECDH 公钥 (65B, 0x04开头) → 绕过GCM */
+                        if (dlen == 65 && dec[0] == 0x04) {
+                            ESP_LOGI(TAG_HTTP, "HTTP ECDH pubkey bypass");
+                            key_layer_negotiate(dec, dlen);
+                        }
+                        else if (dlen >= 29) {
                             const uint8_t *ivp = dec, *tgp = dec + AES_IV_LEN;
                             const uint8_t *ctp = dec + AES_IV_LEN + AES_TAG_LEN;
                             size_t clen = dlen - AES_IV_LEN - AES_TAG_LEN;

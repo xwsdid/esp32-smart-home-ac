@@ -14,6 +14,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "esp_mac.h"
 
 static const char *TAG_PAIR = "PAIR";
 
@@ -293,6 +294,16 @@ static bool pairing_parse_config_json(const uint8_t *payload, uint16_t len,
     json_get_str(json, "httpBridge", cfg->http_url,   sizeof(cfg->http_url));
     json_get_str(json, "deviceId",   cfg->device_id,  sizeof(cfg->device_id));
 
+    /* deviceId="auto" → 用 Base MAC 生成唯一 ID: esp32-XXXXXXXXXXXX */
+    if (strcmp(cfg->device_id, "auto") == 0 || cfg->device_id[0] == '\0') {
+        uint8_t mac[6];
+        esp_read_mac(mac, ESP_MAC_WIFI_STA);
+        snprintf(cfg->device_id, sizeof(cfg->device_id),
+                 "esp32-%02X%02X%02X%02X%02X%02X",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        ESP_LOGI(TAG_PAIR, "deviceId auto → %s", cfg->device_id);
+    }
+
     char crypto_buf[8] = {0};
     if (json_get_str(json, "crypto", crypto_buf, sizeof(crypto_buf))) {
         cfg->crypto_sm4 = (strcmp(crypto_buf, "sm4") == 0);
@@ -369,7 +380,13 @@ bool pairing_load_nvs(void)
 
     len = sizeof(g_pairing_config.device_id);
     err = nvs_get_str(handle, PAIR_NVS_KEY_DEVID, g_pairing_config.device_id, &len);
-    if (err != ESP_OK) strcpy(g_pairing_config.device_id, "esp32");
+    if (err != ESP_OK) {
+        uint8_t mac[6];
+        esp_read_mac(mac, ESP_MAC_WIFI_STA);
+        snprintf(g_pairing_config.device_id, sizeof(g_pairing_config.device_id),
+                 "esp32-%02X%02X%02X%02X%02X%02X",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    }
 
     char crypto_buf[8] = {0};
     len = sizeof(crypto_buf);
@@ -447,7 +464,11 @@ static void pairing_fill_defaults(pairing_config_t *cfg)
     strcpy(cfg->wifi_pass,  "a9123456");
     strcpy(cfg->broker_url, "mqtts://192.168.3.5:8884");
     strcpy(cfg->http_url,   "https://192.168.3.5:3444");
-    strcpy(cfg->device_id,  "esp32");
+    uint8_t mac_d[6];
+    esp_read_mac(mac_d, ESP_MAC_WIFI_STA);
+    snprintf(cfg->device_id, sizeof(cfg->device_id),
+             "esp32-%02X%02X%02X%02X%02X%02X",
+             mac_d[0], mac_d[1], mac_d[2], mac_d[3], mac_d[4], mac_d[5]);
     cfg->crypto_sm4 = true;
     strcpy(cfg->transport, "mqtt");
     cfg->paired = false;

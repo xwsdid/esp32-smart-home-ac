@@ -188,8 +188,10 @@ void app_main(void)
 
     /* 0b. 串口配网 (NVS加载 + 配网窗口监听大禹) */
     pairing_init();
+    /* 配网后同步 deviceId (NVS 或 配网写入的值) */
+    strncpy(s_device_id, g_pairing_config.device_id, sizeof(s_device_id) - 1);
 
-    /* 0b. 串口 debug */
+    /* 0c. 串口 debug */
     dbg_uart_init();
 
     /* 0c. 默认MQTT+SM4, 后续可切换 */
@@ -236,6 +238,20 @@ void app_main(void)
 
     /* 3c. 窗帘步进电机初始化 */
     stepper_init();
+
+    /* ---- 窗帘自测 (上电跑一遍, 调试完删除此段) ---- */
+#if 1
+    ESP_LOGI("SYS", "=== 窗帘自测开始 ===");
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    ESP_LOGI("SYS", "→ 开窗帘 (1024步)");
+    stepper_run(STEPPER_DIR_OPEN, 1024);
+    stepper_stop();
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    ESP_LOGI("SYS", "→ 关窗帘 (1024步)");
+    stepper_run(STEPPER_DIR_CLOSE, 1024);
+    stepper_stop();
+    ESP_LOGI("SYS", "=== 窗帘自测完成 ===");
+#endif
 
     /* 4. WiFi */
     ESP_LOGI("SYS", "--- WiFi ---");
