@@ -462,8 +462,8 @@ static void pairing_fill_defaults(pairing_config_t *cfg)
 {
     strcpy(cfg->wifi_ssid,  "HUAWEI-1GRK2Z");
     strcpy(cfg->wifi_pass,  "a9123456");
-    strcpy(cfg->broker_url, "mqtts://192.168.3.5:8884");
-    strcpy(cfg->http_url,   "https://192.168.3.5:3444");
+    strcpy(cfg->broker_url, "mqtt://192.168.3.103:1883");
+    strcpy(cfg->http_url,   "http://192.168.3.103:3000");
     uint8_t mac_d[6];
     esp_read_mac(mac_d, ESP_MAC_WIFI_STA);
     snprintf(cfg->device_id, sizeof(cfg->device_id),

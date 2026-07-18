@@ -450,6 +450,16 @@ void http_task(void *pvParameters)
                 rbuf[actual] = '\0';
             }
             if (rbuf && actual > 30 && rbuf[0] == '{') {
+                if (!strstr((char *)rbuf, "\"hasCommand\":true")) {
+                    free(rbuf); rbuf = NULL;
+                    goto poll_done;
+                }
+                {   char *did = strstr((char *)rbuf, "\"deviceId\":\"");
+                    if (!did || strncmp(did + 12, s_device_id, strlen(s_device_id)) != 0) {
+                        free(rbuf); rbuf = NULL;
+                        goto poll_done;
+                    }
+                }
                 char *b64s = strstr((char *)rbuf, "\"payloadBase64\":\"");
                 if (b64s) {
                     b64s += 17;
@@ -482,6 +492,7 @@ void http_task(void *pvParameters)
                     }
                 }
             }
+            poll_done:
             if (rbuf) free(rbuf);
         }
         esp_http_client_close(gcli);
