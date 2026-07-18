@@ -653,12 +653,20 @@ void mqtt_task(void *pvParameters)
             stepper_set_target((uint8_t)target);
             uint8_t actual = stepper_get_position();
 
+            /* ACK → device/{deviceId}/status */
             char ack[200]; int alen = snprintf(ack, sizeof(ack),
                 "{\"type\":\"ack\",\"cmd\":\"curtain\",\"ok\":true,"
                 "\"val\":%d,\"seq\":%d,\"deviceId\":\"%s\"}",
                 actual, seq, s_device_id);
-            char t[64]; topic_ac(t, sizeof(t));
+            char t[64]; topic_status(t, sizeof(t));
             mqtt_publish_encrypted(ack, alen, t, 1);
+
+            /* 主动上报位置 → device/{deviceId}/status */
+            char report[128];
+            int rlen = snprintf(report, sizeof(report),
+                "{\"deviceId\":\"%s\",\"curtainPercent\":%d}",
+                s_device_id, actual);
+            mqtt_publish_encrypted(report, rlen, t, 1);
         }
 
         /* 读 AC + 报警 */
