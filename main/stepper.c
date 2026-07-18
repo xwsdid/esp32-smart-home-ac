@@ -128,7 +128,7 @@ void stepper_set_target(uint8_t val)
 {
     if (val > 100) val = 100;
 
-    int8_t delta = (int8_t)val - (int8_t)s_cur_position;
+    int8_t delta = (int8_t)s_cur_position - (int8_t)val;  /* 方向反转 */
     if (delta == 0) {
         ESP_LOGI(TAG, "already at %d%%, skip", val);
         return;
