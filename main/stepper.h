@@ -18,8 +18,11 @@
 #define STEPPER_IN3_GPIO    9
 #define STEPPER_IN4_GPIO    10
 
-/* 全行程总步数 (28BYJ-48 输出轴一圈=4096步, 按实际窗帘行程调整) */
-#define STEPPER_TOTAL_STEPS  4096
+/* 全行程总步数 (全关→全开=输出轴2圈=8192步) */
+#define STEPPER_TOTAL_STEPS  8192
+
+/* 每步延迟 (微秒), 越小越快. 28BYJ-48 可靠范围 1000~3000us */
+#define STEPPER_DELAY_US     1200
 
 /* ---- API ---- */
 void     stepper_init(void);

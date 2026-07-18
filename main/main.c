@@ -240,7 +240,7 @@ void app_main(void)
     stepper_init();
 
     /* ---- 窗帘自测 (调试时改为 #if 1) ---- */
-#if 1
+#if 0
     ESP_LOGI("SYS", "=== 窗帘自测开始 ===");
     vTaskDelay(pdMS_TO_TICKS(1000));
     ESP_LOGI("SYS", "→ 开窗帘到 100%%");

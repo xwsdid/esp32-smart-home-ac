@@ -5,6 +5,7 @@
 #include "stepper.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -21,16 +22,18 @@ typedef enum {
     DIR_CLOSE = 1,
 } stepper_dir_t;
 
-/* 8 拍序列 — LSB=IN1 */
-static const uint8_t s_step_seq[8] = {
-    0b1001,  /* step 0: IN4=1 IN3=0 IN2=0 IN1=1 */
-    0b0001,  /* step 1: IN4=0 IN3=0 IN2=0 IN1=1 */
-    0b0011,  /* step 2: IN4=0 IN3=0 IN2=1 IN1=1 */
-    0b0010,  /* step 3: IN4=0 IN3=0 IN2=1 IN1=0 */
-    0b0110,  /* step 4: IN4=0 IN3=1 IN2=1 IN1=0 */
-    0b0100,  /* step 5: IN4=0 IN3=1 IN2=0 IN1=0 */
-    0b1100,  /* step 6: IN4=1 IN3=1 IN2=0 IN1=0 */
-    0b1000,  /* step 7: IN4=1 IN3=0 IN2=0 IN1=0 */
+/* 8 拍半步序列 — LSB=IN1 (力矩较小但平滑) */
+static const uint8_t s_half_step[8] = {
+    0b1001, 0b0001, 0b0011, 0b0010,
+    0b0110, 0b0100, 0b1100, 0b1000,
+};
+
+/* 4 拍全步序列 — 力矩大, 适合起步 */
+static const uint8_t s_full_step[4] = {
+    0b1001,  /* IN1=1 IN2=0 IN3=0 IN4=1 */
+    0b0011,  /* IN1=1 IN2=1 IN3=0 IN4=0 */
+    0b0110,  /* IN1=0 IN2=1 IN3=1 IN4=0 */
+    0b1100,  /* IN1=0 IN2=0 IN3=1 IN4=1 */
 };
 
 static const int s_pins[4] = {
@@ -50,16 +53,34 @@ static inline void stepper_write_phases(uint8_t phases)
 
 /**
  * @brief 步进电机转动 (内部使用)
+ * @param mode  false=全步(力矩大), true=半步(平滑)
  */
-static void stepper_run(stepper_dir_t dir, uint32_t steps)
+static void stepper_run(stepper_dir_t dir, uint32_t steps, bool half)
 {
+    int step_count = half ? 8 : 4;
+    const uint8_t *seq = half ? s_half_step : s_full_step;
     int8_t idx = 0;
     int8_t delta = (dir == DIR_OPEN) ? 1 : -1;
+    int us_delay = half ? STEPPER_DELAY_US : (STEPPER_DELAY_US * 2);
 
     for (uint32_t i = 0; i < steps; i++) {
-        stepper_write_phases(s_step_seq[(uint8_t)idx]);
-        vTaskDelay(pdMS_TO_TICKS(3));
-        idx = (idx + delta) & 0x07;
+        uint8_t ph = seq[(uint8_t)idx];
+        stepper_write_phases(ph);
+
+        if (i < 8) {
+            ESP_LOGI(TAG, "step[%lu] phase=0x%02X "
+                     "GPIO7=%d GPIO8=%d GPIO9=%d GPIO10=%d",
+                     i, ph,
+                     (ph >> 0) & 1, (ph >> 1) & 1,
+                     (ph >> 2) & 1, (ph >> 3) & 1);
+        }
+
+        esp_rom_delay_us(us_delay);
+        idx = (idx + delta) & (step_count - 1);
+
+        if ((i & 0x3F) == 0x3F) {  /* 每 64 步让出 CPU */
+            vTaskDelay(1);
+        }
     }
 }
 
@@ -67,6 +88,7 @@ static void stepper_run(stepper_dir_t dir, uint32_t steps)
 
 void stepper_init(void)
 {
+    /* GPIO 输出 + 最大驱动强度 */
     gpio_config_t cfg = {
         .pin_bit_mask = STEPPER_PIN_MASK,
         .mode         = GPIO_MODE_OUTPUT,
@@ -75,9 +97,14 @@ void stepper_init(void)
         .intr_type    = GPIO_INTR_DISABLE,
     };
     gpio_config(&cfg);
-    stepper_write_phases(0x00);
 
-    s_cur_position = 0;  /* 上电默认全关 */
+    /* 设置最大驱动强度 (20mA → 40mA), 提升 ULN2003 输入电压 */
+    for (int i = 0; i < 4; i++) {
+        gpio_set_drive_capability(s_pins[i], GPIO_DRIVE_CAP_3);
+    }
+
+    stepper_write_phases(0x00);
+    s_cur_position = 0;
 
     ESP_LOGI(TAG, "OK IN1=GPIO%d IN2=GPIO%d IN3=GPIO%d IN4=GPIO%d "
              "total_steps=%d pos=%d%%",
@@ -97,10 +124,6 @@ uint8_t stepper_get_position(void)
     return s_cur_position;
 }
 
-/**
- * @brief 设置窗帘目标开合度
- * @param val  0=全关, 100=全开
- */
 void stepper_set_target(uint8_t val)
 {
     if (val > 100) val = 100;
@@ -112,23 +135,20 @@ void stepper_set_target(uint8_t val)
     }
 
     stepper_dir_t dir;
-    uint32_t steps;
-    if (delta > 0) {
-        dir = DIR_OPEN;
-        steps = (uint32_t)delta * STEPPER_TOTAL_STEPS / 100;
-    } else {
-        dir = DIR_CLOSE;
-        steps = (uint32_t)(-delta) * STEPPER_TOTAL_STEPS / 100;
-    }
+    if (delta > 0) dir = DIR_OPEN;
+    else           dir = DIR_CLOSE;
 
-    if (steps == 0) steps = 1;  /* 至少走一步 */
+    /* 用全步模式, 力矩更大 */
+    uint32_t abs_delta = (uint32_t)(delta > 0 ? delta : -delta);
+    uint32_t steps = abs_delta * STEPPER_TOTAL_STEPS / 100;
+    if (steps == 0) steps = 1;
 
     ESP_LOGI(TAG, "target=%d%% cur=%d%% delta=%d steps=%lu dir=%s",
              val, s_cur_position, delta, steps,
              (dir == DIR_OPEN) ? "OPEN" : "CLOSE");
 
-    stepper_run(dir, steps);
-    stepper_write_phases(0x00);  /* 释放电机 */
+    stepper_run(dir, steps, true);  /* true=半步模式 */
+    stepper_write_phases(0x00);
 
     s_cur_position = val;
     ESP_LOGI(TAG, "done pos=%d%%", s_cur_position);
