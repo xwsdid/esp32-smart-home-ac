@@ -99,6 +99,7 @@ extern pairing_config_t g_pairing_config;
  *   5. 窗口超时且有配置 → 返回, 进入正常启动流程
  */
 void pairing_init(void);
+void pairing_factory_reset(void);  /* 擦除NVS配网数据并重启 */
 
 /**
  * @brief 从 NVS 加载配网配置到 g_pairing_config

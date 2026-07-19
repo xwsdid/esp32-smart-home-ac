@@ -359,6 +359,22 @@ process_command:
                     ESP_LOGI(TAG_MQTT, "报警解除 ACK 已发送");
                 }
 
+                /* ---- 恢复出厂 (擦除配网) ---- */
+                else if (strstr((char *)rx_plain, "\"cmd\":\"factory_reset\"")) {
+                    ESP_LOGW(TAG_MQTT, "!!! 收到恢复出厂指令 !!!");
+                    int seq = 0;
+                    char *sq = strstr((char *)rx_plain, "\"seq\":");
+                    if (sq) seq = atoi(sq + 6);
+                    char ack[200]; int alen = snprintf(ack, sizeof(ack),
+                        "{\"type\":\"ack\",\"cmd\":\"factory_reset\",\"ok\":true,"
+                        "\"seq\":%d,\"deviceId\":\"%s\","
+                        "\"msg\":\"erasing and reboot\"}", seq, s_device_id);
+                    char t[64]; topic_ac(t, sizeof(t));
+                    mqtt_publish_encrypted(ack, alen, t, 1);
+                    vTaskDelay(pdMS_TO_TICKS(500));
+                    pairing_factory_reset();  /* 擦除 NVS + 重启 */
+                }
+
                 /* ---- 窗帘控制 ---- */
                 else if (strstr((char *)rx_plain, "\"cmd\":\"curtain\"")) {
                     int seq = 0;

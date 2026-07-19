@@ -188,6 +188,18 @@ static void process_cmd(const char *plain)
         send_http_ack_raw(ack);
         ESP_LOGI(TAG_HTTP, "报警解除 ACK 已发送");
     }
+    /* factory_reset */
+    else if (strstr(plain, "\"cmd\":\"factory_reset\"")) {
+        int seq=0; char*sq=strstr(plain,"\"seq\":"); if(sq) seq=atoi(sq+6);
+        char ack[200];
+        snprintf(ack, sizeof(ack),
+            "{\"type\":\"ack\",\"cmd\":\"factory_reset\",\"ok\":true,"
+            "\"seq\":%d,\"deviceId\":\"%s\","
+            "\"msg\":\"erasing and reboot\"}", seq, s_device_id);
+        send_http_ack_raw(ack);
+        vTaskDelay(pdMS_TO_TICKS(500));
+        pairing_factory_reset();
+    }
     /* curtain */
     else if (strstr(plain, "\"cmd\":\"curtain\"")) {
         int seq=0; char*sq=strstr(plain,"\"seq\":"); if(sq) seq=atoi(sq+6);

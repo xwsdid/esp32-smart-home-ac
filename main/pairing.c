@@ -446,6 +446,27 @@ static bool pairing_save_nvs(const pairing_config_t *cfg)
     return true;
 }
 
+/* ======================== 恢复出厂 (擦除 NVS 配网) ======================== */
+
+void pairing_factory_reset(void)
+{
+    ESP_LOGW(TAG_PAIR, "!!! 恢复出厂: 擦除 NVS 配网数据 !!!");
+
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(PAIR_NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        nvs_erase_all(handle);
+        nvs_commit(handle);
+        nvs_close(handle);
+        ESP_LOGI(TAG_PAIR, "NVS 配网数据已擦除, 3 秒后重启");
+    } else {
+        ESP_LOGE(TAG_PAIR, "NVS 打开失败: %d", err);
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(3000));
+    esp_restart();
+}
+
 /* ======================== Broker TLS 判断 ======================== */
 
 bool pairing_broker_is_tls(void)
